@@ -20,7 +20,7 @@ class MyCall(acc: Account, id: Int = -1) : Call(acc, id) {
     }
     override fun onCallMediaState(prm: OnCallMediaStateParam) {
         val ci = getInfo()
-        for (i in 0 until ci.media.size().toInt()) {
+        for (i in 0 until ci.media.size) {
             val m = ci.media.get(i)
             if (m.type == pjmedia_type.PJMEDIA_TYPE_AUDIO &&
                 m.status == pjsua_call_media_status.PJSUA_CALL_MEDIA_ACTIVE) {
@@ -82,7 +82,7 @@ object SipManager {
             ep.libStart()
             val list = StringBuilder()
             val codecs = ep.codecEnum2()
-            for (i in 0 until codecs.size().toInt()) {
+            for (i in 0 until codecs.size) {
                 val id = codecs.get(i).codecId
                 list.append(id).append(' ')
                 val prio: Short = when {
