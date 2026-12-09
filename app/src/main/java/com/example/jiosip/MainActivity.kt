@@ -81,6 +81,10 @@ class MainActivity : Activity() {
         // --- router setup (JioJoin-style) ---
         root.addView(TextView(this).apply { text = "Setup from JioFiber router (phone must be on its Wi-Fi)"; textSize = 15f })
         val routerHost = EditText(this).apply { hint = "Router host"; setText(prefs.getString("routerHost", "jiofiber.local.html")) }
+        val macField = EditText(this).apply {
+            hint = "Device MAC (aa:bb:cc:dd:ee:ff)"
+            setText(prefs.getString("mac", null) ?: Provisioner.randomMac().also { prefs.edit().putString("mac", it).apply() })
+        }
         val nwkSpinner = Spinner(this)
         val nwkOptions = arrayOf("wifi", "eth")
         nwkSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, nwkOptions)
@@ -88,7 +92,7 @@ class MainActivity : Activity() {
         val btnFetch = Button(this).apply { text = "1. Connect to router" }
         val otp = EditText(this).apply { hint = "OTP from SMS"; inputType = InputType.TYPE_CLASS_NUMBER }
         val btnOtp = Button(this).apply { text = "2. Verify OTP" }
-        listOf(routerHost, nwkSpinner, btnFetch, otp, btnOtp).forEach { root.addView(it) }
+        listOf(routerHost, macField, nwkSpinner, btnFetch, otp, btnOtp).forEach { root.addView(it) }
 
         root.addView(TextView(this).apply { text = "\nSIP settings (filled automatically)"; textSize = 15f })
         for ((k, hint, def) in keys) {
@@ -120,13 +124,16 @@ class MainActivity : Activity() {
             val host = routerHost.text.toString().trim()
             val nwk = nwkSpinner.selectedItem.toString()
             prefs.edit().putString("routerHost", host).putString("nwkIntf", nwk).apply()
-            val mac = prefs.getString("mac", null) ?: Provisioner.randomMac().also { prefs.edit().putString("mac", it).apply() }
+            val mac = macField.text.toString().trim().lowercase()
+            if (!Regex("([0-9a-f]{2}:){5}[0-9a-f]{2}").matches(mac)) { AppLog.w("Invalid MAC, use aa:bb:cc:dd:ee:ff"); return@setOnClickListener }
+            prefs.edit().putString("mac", mac).apply()
             Thread {
                 try {
                     AppLog.w("Connecting to router ...")
                     val s = Provisioner.start(listOf(host, "192.168.29.1").filter { it.isNotEmpty() }.distinct(), mac, nwk)
                     if (s.xml != null) { AppLog.w("Device already authorised"); applyXml(s.host, s.xml) }
-                    else AppLog.w("OTP sent to ${s.amn ?: "your JioFiber number"}. Enter it and tap Verify.")
+                    else if (s.hasSession) AppLog.w("OTP sent to ${s.amn ?: "your JioFiber number"}. Enter it and tap Verify.")
+                    else AppLog.w("Router answered but sent no OTP session and no config - see log above.")
                 } catch (e: Throwable) { AppLog.w("Router step failed: " + Log.getStackTraceString(e)) }
             }.start()
         }
