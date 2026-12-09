@@ -1,5 +1,6 @@
 package com.example.jiosip
 
+import android.util.Log
 import org.pjsip.pjsua2.*
 import java.util.concurrent.Executors
 
@@ -8,6 +9,10 @@ data class Cfg(
     val proxy: String, val transport: String, val instanceId: String,
     val contactParams: String, val headers: String
 )
+
+class PjLogWriter : LogWriter() {
+    override fun write(entry: LogEntry) { AppLog.w("pj: " + entry.msg.trimEnd()) }
+}
 
 class MyCall(acc: Account, id: Int = -1) : Call(acc, id) {
     override fun onCallState(prm: OnCallStateParam) {
@@ -47,39 +52,62 @@ class MyAccount : Account() {
 object SipManager {
     lateinit var ep: Endpoint
     private var acc: MyAccount? = null
+    private var logWriter: PjLogWriter? = null
+    private var ready = false
     @Volatile var current: MyCall? = null
-    @Volatile var logCb: ((String) -> Unit)? = null
     private var domain = ""
     private val exec = Executors.newSingleThreadExecutor()
 
-    fun log(s: String) { logCb?.invoke(s) }
+    fun log(s: String) = AppLog.w(s)
 
-    private fun run(block: () -> Unit) = exec.execute {
+    private fun run(name: String, block: () -> Unit) = exec.execute {
         try {
             if (::ep.isInitialized && !ep.libIsThreadRegistered()) ep.libRegisterThread("sipworker")
             block()
-        } catch (e: Throwable) { log("ERROR: ${e.message}") }
+        } catch (e: Throwable) {
+            log("ERROR in $name: " + Log.getStackTraceString(e))
+            log("If init failed, fully close the app and try again.")
+        }
     }
 
-    fun start(cfg: Cfg) = run {
-        if (!::ep.isInitialized) {
-            try { System.loadLibrary("c++_shared") } catch (_: Throwable) {}
+    fun start(cfg: Cfg) = run("start") {
+        log("start: ABI=${android.os.Build.SUPPORTED_ABIS.joinToString()} sdk=${android.os.Build.VERSION.SDK_INT}")
+        if (!ready) {
+            log("step 1: loading libraries")
+            try { System.loadLibrary("c++_shared"); log("c++_shared loaded") }
+            catch (t: Throwable) { log("c++_shared not loaded: ${t.message}") }
             System.loadLibrary("pjsua2")
+            log("step 2: libpjsua2 loaded")
             ep = Endpoint()
             ep.libCreate()
-            ep.libRegisterThread("sipworker")
+            log("step 3: libCreate ok")
+            if (!ep.libIsThreadRegistered()) ep.libRegisterThread("sipworker")
             val ec = EpConfig()
             ec.uaConfig.userAgent = "JioSip/0.1"
-            ec.logConfig.level = 4
+            logWriter = PjLogWriter()
+            ec.logConfig.writer = logWriter
+            ec.logConfig.level = 5
             ec.logConfig.consoleLevel = 4
             ep.libInit(ec)
+            log("step 4: libInit ok")
+
             val tc = TransportConfig()
             tc.tlsConfig.verifyServer = false
             tc.tlsConfig.verifyClient = false
-            try { ep.transportCreate(pjsip_transport_type_e.PJSIP_TRANSPORT_TLS, tc) } catch (e: Exception) { log("TLS transport: ${e.message}") }
-            try { ep.transportCreate(pjsip_transport_type_e.PJSIP_TRANSPORT_TCP, TransportConfig()) } catch (_: Exception) {}
-            try { ep.transportCreate(pjsip_transport_type_e.PJSIP_TRANSPORT_UDP, TransportConfig()) } catch (_: Exception) {}
+            log("step 5: creating TLS transport")
+            try { ep.transportCreate(pjsip_transport_type_e.PJSIP_TRANSPORT_TLS, tc); log("TLS transport ok") }
+            catch (e: Throwable) { log("TLS transport failed: $e") }
+            log("step 6: creating TCP transport")
+            try { ep.transportCreate(pjsip_transport_type_e.PJSIP_TRANSPORT_TCP, TransportConfig()); log("TCP transport ok") }
+            catch (e: Throwable) { log("TCP transport failed: $e") }
+            log("step 7: creating UDP transport")
+            try { ep.transportCreate(pjsip_transport_type_e.PJSIP_TRANSPORT_UDP, TransportConfig()); log("UDP transport ok") }
+            catch (e: Throwable) { log("UDP transport failed: $e") }
+
+            log("step 8: libStart")
             ep.libStart()
+            log("step 9: libStart ok")
+
             val list = StringBuilder()
             val codecs = ep.codecEnum2()
             for (i in 0 until codecs.size) {
@@ -93,7 +121,10 @@ object SipManager {
                 ep.codecSetPriority(id, prio)
             }
             log("Codecs in this build: $list")
+            ready = true
         }
+
+        log("step 10: building account config")
         domain = cfg.domain
         acc?.delete()
         val tl = cfg.transport.lowercase()
@@ -103,7 +134,9 @@ object SipManager {
         ac.idUri = "sip:$user"
         ac.regConfig.registrarUri = "sip:${cfg.domain}$tp"
         ac.regConfig.timeoutSec = 86400
-        ac.sipConfig.authCreds.add(AuthCredInfo("digest", "*", cfg.authId, 0, cfg.password))
+        ac.sipConfig.authCreds.add(AuthCredInfo("digest", cfg.domain, cfg.authId, 0, cfg.password))
+        ac.sipConfig.authInitialEmpty = true
+        ac.natConfig.sipOutboundUse = 0
         if (cfg.proxy.isNotBlank()) ac.sipConfig.proxies.add("sip:${cfg.proxy}$tp;lr")
         val cp = StringBuilder()
         if (cfg.instanceId.isNotBlank()) cp.append(";+sip.instance=\"${cfg.instanceId}\"")
@@ -119,24 +152,26 @@ object SipManager {
             }
         }
         ac.natConfig.udpKaIntervalSec = 15
+        log("step 11: account id=${ac.idUri} registrar=${ac.regConfig.registrarUri} contact params=${cp}")
         val a = MyAccount()
         a.create(ac)
         acc = a
-        log("Registering as ${ac.idUri} ...")
+        log("step 12: account created, waiting for registration result")
     }
 
-    fun dial(number: String) = run {
+    fun dial(number: String) = run("dial") {
         val a = acc ?: return@run log("Not registered")
         val c = MyCall(a)
         current = c
         val target = if (number.contains("@")) number else "$number@$domain"
+        log("Dialing sip:$target")
         c.makeCall("sip:$target", CallOpParam(true))
     }
 
-    fun answer() = run {
+    fun answer() = run("answer") {
         val p = CallOpParam(); p.statusCode = pjsip_status_code.PJSIP_SC_OK
         current?.answer(p)
     }
 
-    fun hangup() = run { current?.hangup(CallOpParam(true)) }
+    fun hangup() = run("hangup") { current?.hangup(CallOpParam(true)) }
 }
