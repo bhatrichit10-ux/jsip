@@ -1,6 +1,7 @@
 package com.example.jiosip
 
 import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
 import java.net.URL
@@ -9,24 +10,55 @@ import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import javax.net.ssl.*
 
-class Step(val host: String, val xml: String?, val amn: String?, val hasSession: Boolean = false)
+enum class Mode(val nwk: String) { TEMPORARY("eth"), PERMANENT("wifi") }
+
+class OtpSession(val sentTo: String?, val cookie: String)
+class Refused(val status: Int) : Exception("router refused (HTTP $status)")
 
 data class Provisioned(
     val username: String, val authId: String, val domain: String, val password: String,
-    val proxy: String, val instanceId: String, val psoltid: String
+    val proxy: String, val validity: Long?
 )
 
-/** Talks to the JioFiber router's provisioning server (same flow as the JioJoin app). */
+/** JioFiber/AirFiber router credentials, following the protocol the JioJoin/RusTone clients use. */
 object Provisioner {
-    private var cookie: String? = null
-    private var activeHost = ""
-    private var activePort = 8443
+    const val ROUTER_NAME = "jiofiber.local.html"
+    val FALLBACK_IPS = listOf("192.168.29.1", "192.168.31.1")
+    const val SIP_PORT = 5068
 
-    private class Resp(val code: Int, val statusLine: String, val cookie: String?, val amn: String?,
-                       val headerNames: List<String>, val body: String)
+    private class Resp(val code: Int, val statusLine: String, val cookie: String?, val amn: String?, val body: String)
 
-    // Router uses a self-signed certificate: trust is relaxed ONLY for these connections,
-    // and only for private/local router addresses.
+    // ---- device identity: the router knows a device by its hostname ----
+    /** pjproject's string hash: hash*33 + byte, 32 bits. */
+    fun deviceHash(name: String): Int { var h = 0; for (b in name.toByteArray()) h = h * 33 + (b.toInt() and 0xff); return h }
+
+    /** "00:00:" + hash bytes in little-endian order. */
+    fun deviceMac(name: String): String {
+        val h = deviceHash(name)
+        return "00:00:%02x:%02x:%02x:%02x".format(h and 0xff, (h ushr 8) and 0xff, (h ushr 16) and 0xff, (h ushr 24) and 0xff)
+    }
+
+    /** The +sip.instance value in the form the router accepts (no "urn:uuid:"). */
+    fun instanceId(name: String) = "<00000000-0000-1000-8000-" + deviceMac(name).replace(":", "").uppercase() + ">"
+
+    fun candidates(user: String) = (listOf(user.trim(), ROUTER_NAME) + FALLBACK_IPS).filter { it.isNotEmpty() }.distinct()
+
+    // ---- plain-HTTP check: does this host have a voice line? ----
+    fun discover(hosts: List<String>): Pair<String, String>? {
+        for (h in hosts) {
+            try {
+                val c = URL("http://$h:8080/request_account").openConnection() as HttpURLConnection
+                c.connectTimeout = 4000; c.readTimeout = 6000
+                val body = c.inputStream.bufferedReader().readText()
+                val num = Regex("\"msisdn\"\\s*:\\s*\"(\\d+)\"").find(body)?.groupValues?.get(1)
+                if (c.responseCode == 200 && num != null) return h to ("******" + num.takeLast(2))
+                AppLog.w("router $h: no voice line in answer")
+            } catch (t: Throwable) { AppLog.w("router $h: ${t.message}") }
+        }
+        return null
+    }
+
+    // ---- HTTPS to the router (self-signed cert, local addresses only) ----
     private fun isLocal(h: String) =
         h.endsWith(".html") || h.endsWith(".local") || h.startsWith("192.168.") || h.startsWith("10.") ||
             Regex("^172\\.(1[6-9]|2\\d|3[01])\\.").containsMatchIn(h)
@@ -49,23 +81,19 @@ object Provisioner {
         return sb.toString()
     }
 
-    /** Minimal HTTPS GET over a raw socket, so odd status lines (e.g. "HTTP/1.1 0 -") don't break us. */
-    private fun get(url: String, cookieHdr: String?): Resp {
-        val u = URL(url)
-        require(isLocal(u.host)) { "Refusing non-local host ${u.host}" }
-        val port = if (u.port > 0) u.port else 443
+    /** Hand-written request like the router's own tools send: only Host and Connection. */
+    private fun get(host: String, path: String, cookieHdr: String?): Resp {
+        require(isLocal(host)) { "Refusing non-local host $host" }
         val ctx = SSLContext.getInstance("TLS"); ctx.init(null, trustAll, SecureRandom())
         val sock = ctx.socketFactory.createSocket() as SSLSocket
         try {
-            sock.connect(InetSocketAddress(u.host, port), 8000)
-            sock.soTimeout = 8000
+            sock.connect(InetSocketAddress(host, 8443), 4000)
+            sock.soTimeout = 15000
             sock.startHandshake()
-            val req = StringBuilder("GET ${u.file} HTTP/1.1\r\nHost: ${u.host}:$port\r\n" +
-                "User-Agent: RCSAndrd-5.3\r\nAccept: */*\r\nConnection: close\r\n")
-            if (cookieHdr != null) req.append("Cookie: $cookieHdr\r\n")
+            val req = StringBuilder("GET $path HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n")
+            if (!cookieHdr.isNullOrEmpty()) req.append("Cookie: $cookieHdr\r\n")
             req.append("\r\n")
-            sock.outputStream.write(req.toString().toByteArray(Charsets.ISO_8859_1))
-            sock.outputStream.flush()
+            sock.outputStream.write(req.toString().toByteArray(Charsets.ISO_8859_1)); sock.outputStream.flush()
             val out = ByteArrayOutputStream(); val buf = ByteArray(4096)
             try { while (true) { val n = sock.inputStream.read(buf); if (n < 0) break; out.write(buf, 0, n) } }
             catch (_: SocketTimeoutException) {}
@@ -76,71 +104,69 @@ object Provisioner {
             val lines = head.split("\r\n")
             val statusLine = lines.firstOrNull() ?: ""
             val code = statusLine.split(" ").getOrNull(1)?.toIntOrNull() ?: 0
-            val hdr = HashMap<String, String>(); val names = ArrayList<String>()
-            for (l in lines.drop(1)) {
-                val i = l.indexOf(':'); if (i <= 0) continue
-                val k = l.substring(0, i).trim().lowercase()
-                names.add(k); hdr.putIfAbsent(k, l.substring(i + 1).trim())
-            }
+            val hdr = HashMap<String, String>()
+            for (l in lines.drop(1)) { val i = l.indexOf(':'); if (i > 0) hdr.putIfAbsent(l.substring(0, i).trim().lowercase(), l.substring(i + 1).trim()) }
             if (hdr["transfer-encoding"]?.contains("chunked", true) == true) body = dechunk(body)
-            return Resp(code, statusLine, hdr["set-cookie"], hdr["x-amn"], names, body)
+            return Resp(code, statusLine, hdr["set-cookie"], hdr["x-amn"], body)
         } finally { try { sock.close() } catch (_: Throwable) {} }
     }
 
     private fun logResp(tag: String, r: Resp) {
-        AppLog.w("$tag: status='${r.statusLine}' headers=${r.headerNames} cookie=${r.cookie != null} x-amn=${r.amn} bodyLen=${r.body.length}")
+        AppLog.w("$tag: status='${r.statusLine}' cookie=${r.cookie != null} x-amn=${r.amn} bodyLen=${r.body.length}")
         if (r.body.isNotEmpty() && !r.body.contains("wap-provisioningdoc", true))
             AppLog.w("$tag body: " + r.body.take(200).replace("\r", " ").replace("\n", " "))
     }
 
-    fun randomMac(): String {
-        val b = ByteArray(6); SecureRandom().nextBytes(b)
-        b[0] = ((b[0].toInt() and 0xFC) or 0x02).toByte()
-        return b.joinToString(":") { "%02x".format(it) }
+    private fun query(name: String, mode: Mode, register: Boolean): List<Pair<String, String>> {
+        val q = mutableListOf(
+            "terminal_sw_version" to "RCSAndrd", "terminal_vendor" to name, "terminal_model" to name,
+            "SMS_port" to "0", "act_type" to "volatile", "IMSI" to "", "msisdn" to "", "IMEI" to "",
+            "vers" to "0", "token" to "", "rcs_state" to "0", "rcs_version" to "5.1B",
+            "rcs_profile" to "joyn_blackbird", "client_vendor" to "JUIC", "default_sms_app" to "2",
+            "default_vvm_app" to "0", "device_type" to "vvm", "client_version" to "JSEAndrd-1.0",
+            "mac_address" to deviceMac(name), "alias" to name, "nwk_intf" to mode.nwk
+        )
+        if (register) q.add("op_type" to "add")
+        return q
     }
 
-    /** Step 1: authorise this device. Returns the config XML directly if already trusted, a session
-     *  if an OTP was sent, or neither (see the log) if the router answered without either. */
-    fun start(hosts: List<String>, mac: String, nwk: String = "wifi"): Step {
-        var last: Throwable? = null
-        for (h in hosts) for (port in listOf(8443, 7443)) {
-            try {
-                val q = "IMEI=&rcs_profile=joyn_blackbird&SMS_port=0&default_sms_app=1&msisdn=&rcs_state=0&vers=0" +
-                    "&terminal_vendor=sams&terminal_model=aosp&provisioning_version=2.0&rcs_version=5.1B" +
-                    "&device_type=vvm&act_type=volatile&terminal_sw_version=7.1.2&default_vvm_app=0&IMSI=" +
-                    "&client_vendor=WITS&client_version=RCSAndrd-5.3&alias=JioSip" +
-                    "&mac_address=${URLEncoder.encode(mac, "UTF-8")}&nwk_intf=${URLEncoder.encode(nwk, "UTF-8")}&op_type=add"
-                val r = get("https://$h:$port/?$q", null)
-                logResp("router $h:$port", r)
-                activeHost = h; activePort = port
-                if (r.body.contains("wap-provisioningdoc", true)) return Step(h, r.body, null)
-                cookie = r.cookie?.substringBefore(';')
-                return Step(h, null, r.amn, cookie != null)
-            } catch (t: Throwable) { last = t; AppLog.w("router $h:$port failed: ${t.message}") }
-        }
-        throw IllegalStateException("Could not reach router: ${last?.message}")
+    private fun enc(v: String) = URLEncoder.encode(v, "UTF-8").replace("+", "%20")
+
+    /** Credentials for this device. Temporary (eth): issued at once, no OTP. Permanent (wifi): needs the device registered first. */
+    fun requestCredentials(host: String, name: String, mode: Mode): Provisioned {
+        val q = query(name, mode, false).joinToString("&") { "${it.first}=${enc(it.second)}" }
+        val r = get(host, "/?$q", null)
+        logResp("credentials(${mode.nwk}) $host", r)
+        if (r.code != 200) throw Refused(r.code)
+        return parse(r.body, host) ?: throw IllegalStateException("Router answer had no SIP credentials")
     }
 
-    /** Step 2: send the OTP, get the config XML. */
-    fun verify(otp: String): Step {
-        val c = cookie ?: throw IllegalStateException("No session - run step 1 first")
-        val r = get("https://$activeHost:$activePort/?OTP=${URLEncoder.encode(otp, "UTF-8")}", c)
-        logResp("OTP verify", r)
-        if (!r.body.contains("wap-provisioningdoc", true)) throw IllegalStateException("OTP rejected (${r.statusLine})")
-        return Step(activeHost, r.body, null)
+    /** Permanent mode: registers this device; the router sends an OTP to the line's mobile number. */
+    fun registerDevice(host: String, name: String): OtpSession {
+        val q = query(name, Mode.PERMANENT, true).joinToString("") { "${it.first}=${it.second}&" }
+        val r = get(host, "/?$q", null)
+        logResp("register $host", r)
+        if (r.code != 200) throw IllegalStateException("router didn't register this device (${r.statusLine})")
+        return OtpSession(r.amn, r.cookie ?: "")
+    }
+
+    fun verifyOtp(host: String, name: String, s: OtpSession, otp: String): Provisioned {
+        require(otp.isNotEmpty() && otp.all { it.isDigit() }) { "Enter the OTP digits" }
+        val r = get(host, "/?OTP=$otp", s.cookie)
+        logResp("otp $host", r)
+        if (r.code != 200) throw IllegalStateException("router didn't accept the OTP (${r.statusLine})")
+        return parse(r.body, host) ?: requestCredentials(host, name, Mode.PERMANENT)
     }
 
     fun parse(xml: String, host: String): Provisioned? {
         val m = HashMap<String, String>()
         Regex("""<parm\s+name="([^"]+)"\s+value="([^"]*)"""", RegexOption.IGNORE_CASE)
-            .findAll(xml).forEach { m.putIfAbsent(it.groupValues[1].lowercase(), it.groupValues[2]) }
-        val authId = m["username"] ?: return null
-        val domain = m["realm"] ?: m["home_network_domain_name"] ?: return null
+            .findAll(xml).forEach { m.putIfAbsent(it.groupValues[1].lowercase(), it.groupValues[2].trim()) }
+        val user = m["username"]?.trimStart('+') ?: return null
         val pwd = m["userpwd"] ?: return null
-        val pub = m["public_user_identity"]?.removePrefix("sip:") ?: "+$authId"
-        val port = m["address"]?.substringAfterLast(':', "5068")?.takeIf { it.all(Char::isDigit) } ?: "5068"
-        val uuid = m["uuid_value"] ?: ""
-        return Provisioned(pub, authId, domain, pwd, "$host:$port",
-            if (uuid.isNotEmpty()) "<$uuid>" else "", m["psoltid"] ?: "")
+        val domain = m["home_network_domain_name"] ?: m["realm"] ?: return null
+        val validity = Regex("""<parm\s+name="validity"\s+value="(\d+)"""", RegexOption.IGNORE_CASE)
+            .findAll(xml).lastOrNull()?.groupValues?.get(1)?.toLongOrNull()
+        return Provisioned("+$user", user, domain, pwd, "$host:$SIP_PORT", validity)
     }
 }

@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Typeface
 import android.os.Bundle
+import android.system.Os
 import android.text.InputType
 import android.util.Log
 import android.widget.*
@@ -16,19 +17,20 @@ class MainActivity : Activity() {
     private val keys = listOf(
         Triple("username", "Public identity (+91xxxxxxxxxx@domain)", ""),
         Triple("authId", "Auth ID (91xxxxxxxxxx@domain)", ""),
-        Triple("domain", "Domain / realm", "jk.wln.ims.jio.com"),
+        Triple("domain", "Domain (registrar)", ""),
         Triple("password", "Password", ""),
-        Triple("proxy", "Outbound proxy host:port", "192.168.29.1:5068"),
+        Triple("proxy", "Outbound proxy host:port", ""),
         Triple("transport", "Transport (tls / tcp / udp)", "tls"),
-        Triple("instanceId", "+sip.instance value, e.g. <00000000-0000-1000-8000-AABBCCDDEEFF>", ""),
-        Triple("contactParams", "Extra Contact params", ""),
-        Triple("headers", "Extra REGISTER headers, one per line (Name: value)", "")
+        Triple("instanceId", "+sip.instance override (leave empty = automatic)", ""),
+        Triple("contactParams", "Extra Contact params (advanced)", ""),
+        Triple("headers", "Extra REGISTER headers, one per line (advanced)", "")
     )
-    private val contactDefault = ";reg-id=1;+g.3gpp.icsi-ref=\"urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel\";video;" +
-        "+g.3gpp.iari-ref=\"urn%3Aurn-7%3A3gpp-application.ims.iari.rcs.jio.eucr\";+g.gsma.rcs.telephony=\"none\";q=0.5"
     private val fields = HashMap<String, EditText>()
     private lateinit var logView: TextView
     private lateinit var prefs: SharedPreferences
+    private var otpSession: OtpSession? = null
+    private var otpHost = ""
+    private var lastRefresh = 0L
 
     private fun copy(text: String) {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -37,33 +39,49 @@ class MainActivity : Activity() {
     }
 
     private fun f(k: String) = fields[k]!!.text.toString().trim()
-
     private fun buildCfg() = Cfg(f("username"), f("authId"), f("domain"), fields["password"]!!.text.toString(),
         f("proxy"), f("transport"), f("instanceId"), f("contactParams"), fields["headers"]!!.text.toString())
 
     private fun saveFields() {
-        val ed = prefs.edit()
-        fields.forEach { (k, v) -> ed.putString(k, v.text.toString()) }
-        ed.apply()
+        val ed = prefs.edit(); fields.forEach { (k, v) -> ed.putString(k, v.text.toString()) }; ed.apply()
     }
 
-    private fun applyXml(host: String, xml: String) {
-        val p = Provisioner.parse(xml, host)
-        if (p == null) { AppLog.w("Could not read config from router response"); return }
-        AppLog.w("Got config: user=${p.username} realm=${p.domain} proxy=${p.proxy} instance=${p.instanceId}")
+    private fun apply(p: Provisioned) {
+        AppLog.w("Got credentials: user=${p.username} domain=${p.domain} proxy=${p.proxy} validity=${p.validity}s")
         runOnUiThread {
-            fields["username"]!!.setText(p.username)
-            fields["authId"]!!.setText(p.authId)
+            fields["username"]!!.setText("${p.username}@${p.domain}")
+            fields["authId"]!!.setText("${p.authId}@${p.domain}".takeIf { !p.authId.contains("@") } ?: p.authId)
             fields["domain"]!!.setText(p.domain)
             fields["password"]!!.setText(p.password)
             fields["proxy"]!!.setText(p.proxy)
             fields["transport"]!!.setText("tls")
-            fields["instanceId"]!!.setText(p.instanceId)
-            fields["contactParams"]!!.setText(contactDefault)
-            fields["headers"]!!.setText(if (p.psoltid.isNotEmpty()) "P-Access-Network-Info: GPON;PSAPId=${p.psoltid}" else "")
+            fields["instanceId"]!!.setText("")
+            fields["contactParams"]!!.setText("")
+            fields["headers"]!!.setText("")
             saveFields()
             SipManager.start(buildCfg())
         }
+    }
+
+    /** Whole router flow. Temporary: credentials at once. Permanent: OTP if the device isn't registered. */
+    private fun connect(hostIn: String, name: String, mode: Mode) {
+        Thread {
+            try {
+                AppLog.w("Device name '$name' -> mac ${Provisioner.deviceMac(name)}, mode ${mode.name.lowercase()}")
+                val found = Provisioner.discover(Provisioner.candidates(hostIn))
+                    ?: throw IllegalStateException("No JioFiber router with a voice line found. Is the phone on its Wi-Fi?")
+                val host = found.first
+                AppLog.w("Router at $host, line ${found.second}")
+                if (mode == Mode.TEMPORARY) { apply(Provisioner.requestCredentials(host, name, mode)); return@Thread }
+                try { apply(Provisioner.requestCredentials(host, name, mode)) }
+                catch (e: Refused) {
+                    AppLog.w("Device not registered yet (HTTP ${e.status}); asking router to send an OTP")
+                    val s = Provisioner.registerDevice(host, name)
+                    otpSession = s; otpHost = host
+                    AppLog.w("OTP sent to ${s.sentTo ?: "your registered number"}. Enter it and tap Verify.")
+                }
+            } catch (e: Throwable) { AppLog.w("Router step failed: " + (e.message ?: Log.getStackTraceString(e))) }
+        }.start()
     }
 
     override fun onCreate(b: Bundle?) {
@@ -71,37 +89,31 @@ class MainActivity : Activity() {
         AppLog.init(filesDir)
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
-            AppLog.w("FATAL on ${t.name}: " + Log.getStackTraceString(e))
-            prev?.uncaughtException(t, e)
+            AppLog.w("FATAL on ${t.name}: " + Log.getStackTraceString(e)); prev?.uncaughtException(t, e)
         }
         requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
         prefs = getSharedPreferences("cfg", Context.MODE_PRIVATE)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 24, 24, 24) }
 
-        // --- router setup (JioJoin-style) ---
-        root.addView(TextView(this).apply { text = "Setup from JioFiber router (phone must be on its Wi-Fi)"; textSize = 15f })
-        val routerHost = EditText(this).apply { hint = "Router host"; setText(prefs.getString("routerHost", "jiofiber.local.html")) }
-        val macField = EditText(this).apply {
-            hint = "Device MAC (aa:bb:cc:dd:ee:ff)"
-            setText(prefs.getString("mac", null) ?: Provisioner.randomMac().also { prefs.edit().putString("mac", it).apply() })
+        root.addView(TextView(this).apply { text = "Setup from JioFiber router (phone on its Wi-Fi)"; textSize = 15f })
+        val routerHost = EditText(this).apply { hint = "Router address (optional)"; setText(prefs.getString("routerHost", "")) }
+        val defaultName = try { Os.uname().nodename } catch (_: Throwable) { "localhost" }
+        val deviceName = EditText(this).apply { hint = "Device name"; setText(prefs.getString("deviceName", defaultName)) }
+        val modeOptions = arrayOf("temporary (no OTP)", "permanent (OTP)")
+        val modeSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, modeOptions)
+            setSelection(if (prefs.getString("mode", "temporary") == "permanent") 1 else 0)
         }
-        val nwkSpinner = Spinner(this)
-        val nwkOptions = arrayOf("wifi", "eth")
-        nwkSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, nwkOptions)
-        nwkSpinner.setSelection(nwkOptions.indexOf(prefs.getString("nwkIntf", "wifi")).coerceAtLeast(0))
-        val btnFetch = Button(this).apply { text = "1. Connect to router" }
-        val otp = EditText(this).apply { hint = "OTP from SMS"; inputType = InputType.TYPE_CLASS_NUMBER }
+        val btnConnect = Button(this).apply { text = "1. Connect to router" }
+        val otp = EditText(this).apply { hint = "OTP from SMS (permanent mode)"; inputType = InputType.TYPE_CLASS_NUMBER }
         val btnOtp = Button(this).apply { text = "2. Verify OTP" }
-        listOf(routerHost, macField, nwkSpinner, btnFetch, otp, btnOtp).forEach { root.addView(it) }
+        listOf(routerHost, deviceName, modeSpinner, btnConnect, otp, btnOtp).forEach { root.addView(it) }
 
         root.addView(TextView(this).apply { text = "\nSIP settings (filled automatically)"; textSize = 15f })
         for ((k, hint, def) in keys) {
-            val e = EditText(this)
-            e.hint = hint
-            e.setText(prefs.getString(k, def))
+            val e = EditText(this); e.hint = hint; e.setText(prefs.getString(k, def))
             if (k == "headers") e.minLines = 2
-            fields[k] = e
-            root.addView(e)
+            fields[k] = e; root.addView(e)
         }
         val reg = Button(this).apply { text = "Save & Register" }
         val num = EditText(this).apply { hint = "Number to call" }
@@ -120,29 +132,31 @@ class MainActivity : Activity() {
         AppLog.ui = { s -> runOnUiThread { logView.append(s + "\n") } }
         AppLog.w("=== app started ===")
 
-        btnFetch.setOnClickListener {
-            val host = routerHost.text.toString().trim()
-            val nwk = nwkSpinner.selectedItem.toString()
-            prefs.edit().putString("routerHost", host).putString("nwkIntf", nwk).apply()
-            val mac = macField.text.toString().trim().lowercase()
-            if (!Regex("([0-9a-f]{2}:){5}[0-9a-f]{2}").matches(mac)) { AppLog.w("Invalid MAC, use aa:bb:cc:dd:ee:ff"); return@setOnClickListener }
-            prefs.edit().putString("mac", mac).apply()
-            Thread {
-                try {
-                    AppLog.w("Connecting to router ...")
-                    val s = Provisioner.start(listOf(host, "192.168.29.1").filter { it.isNotEmpty() }.distinct(), mac, nwk)
-                    if (s.xml != null) { AppLog.w("Device already authorised"); applyXml(s.host, s.xml) }
-                    else if (s.hasSession) AppLog.w("OTP sent to ${s.amn ?: "your JioFiber number"}. Enter it and tap Verify.")
-                    else AppLog.w("Router answered but sent no OTP session and no config - see log above.")
-                } catch (e: Throwable) { AppLog.w("Router step failed: " + Log.getStackTraceString(e)) }
-            }.start()
+        fun modeNow() = if (modeSpinner.selectedItemPosition == 1) Mode.PERMANENT else Mode.TEMPORARY
+        btnConnect.setOnClickListener {
+            val name = deviceName.text.toString().trim().ifEmpty { defaultName }
+            prefs.edit().putString("routerHost", routerHost.text.toString().trim()).putString("deviceName", name)
+                .putString("mode", modeNow().name.lowercase()).apply()
+            connect(routerHost.text.toString().trim(), name, modeNow())
         }
         btnOtp.setOnClickListener {
+            val s = otpSession
+            if (s == null) { AppLog.w("Tap 'Connect to router' first (permanent mode)"); return@setOnClickListener }
+            val name = prefs.getString("deviceName", defaultName) ?: defaultName
             val code = otp.text.toString().trim()
             Thread {
-                try { val s = Provisioner.verify(code); applyXml(s.host, s.xml!!) }
-                catch (e: Throwable) { AppLog.w("OTP step failed: " + Log.getStackTraceString(e)) }
+                try { apply(Provisioner.verifyOtp(otpHost, name, s, code)) }
+                catch (e: Throwable) { AppLog.w("OTP step failed: " + (e.message ?: Log.getStackTraceString(e))) }
             }.start()
+        }
+        // Temporary credentials expire: if the router rejects them, ask again (at most every 5 minutes).
+        SipManager.regCb = { code ->
+            val m = prefs.getString("mode", "temporary")
+            if ((code == 401 || code == 403) && m == "temporary" && System.currentTimeMillis() - lastRefresh > 300_000) {
+                lastRefresh = System.currentTimeMillis()
+                AppLog.w("Credentials rejected ($code) - asking the router for new ones")
+                connect(prefs.getString("routerHost", "") ?: "", prefs.getString("deviceName", defaultName) ?: defaultName, Mode.TEMPORARY)
+            }
         }
         reg.setOnClickListener {
             try { AppLog.w("Save & Register tapped"); saveFields(); SipManager.start(buildCfg()) }

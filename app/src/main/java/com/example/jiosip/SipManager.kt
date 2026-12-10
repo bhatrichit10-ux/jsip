@@ -41,6 +41,7 @@ class MyCall(acc: Account, id: Int = -1) : Call(acc, id) {
 class MyAccount : Account() {
     override fun onRegState(prm: OnRegStateParam) {
         SipManager.log("Registration: ${prm.code} ${prm.reason}")
+        SipManager.regCb?.invoke(prm.code)
     }
     override fun onIncomingCall(prm: OnIncomingCallParam) {
         val c = MyCall(this, prm.callId)
@@ -55,6 +56,7 @@ object SipManager {
     private var logWriter: PjLogWriter? = null
     private var ready = false
     @Volatile var current: MyCall? = null
+    @Volatile var regCb: ((Int) -> Unit)? = null
     private var domain = ""
     private val exec = Executors.newSingleThreadExecutor()
 
@@ -134,9 +136,9 @@ object SipManager {
         ac.idUri = "sip:$user"
         ac.regConfig.registrarUri = "sip:${cfg.domain}$tp"
         ac.regConfig.timeoutSec = 86400
-        ac.sipConfig.authCreds.add(AuthCredInfo("digest", cfg.domain, cfg.authId, 0, cfg.password))
-        ac.sipConfig.authInitialEmpty = true
-        ac.natConfig.sipOutboundUse = 0
+        ac.sipConfig.authCreds.add(AuthCredInfo("digest", "*", cfg.authId, 0, cfg.password))
+        // Only when a manual +sip.instance is given: switch off PJSIP's own instance id.
+        if (cfg.instanceId.isNotBlank()) ac.natConfig.sipOutboundUse = 0
         if (cfg.proxy.isNotBlank()) ac.sipConfig.proxies.add("sip:${cfg.proxy}$tp;lr")
         val cp = StringBuilder()
         if (cfg.instanceId.isNotBlank()) cp.append(";+sip.instance=\"${cfg.instanceId}\"")

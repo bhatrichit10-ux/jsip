@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# Builds OpenSSL + PJSIP (arm64-v8a) and the pjsua2 Java bindings, copies them into the app.
+# Builds opencore-amr + vo-amrwbenc + OpenSSL + JFC-pjproject (arm64-v8a) and the pjsua2 Java bindings.
 set -euxo pipefail
 ROOT="$(pwd)"
 NDK="${ANDROID_HOME}/ndk/25.2.9519653"
 export ANDROID_NDK_ROOT="$NDK"
 API=24
-PJ_VER=2.14.1
 SSL_VER=3.0.15
+AMR_VER=0.1.6
+VOAMR_VER=0.1.3
 WORK="$ROOT/build"; mkdir -p "$WORK"; cd "$WORK"
-export PATH="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+export PATH="$BIN:$PATH"
 
 # ---- OpenSSL (static) ----
 curl -fL "https://github.com/openssl/openssl/releases/download/openssl-$SSL_VER/openssl-$SSL_VER.tar.gz" | tar xz
@@ -18,15 +20,30 @@ curl -fL "https://github.com/openssl/openssl/releases/download/openssl-$SSL_VER/
   make -j"$(nproc)" build_libs
   make install_dev )
 
-# ---- PJSIP ----
-curl -fL "https://github.com/pjsip/pjproject/archive/refs/tags/$PJ_VER.tar.gz" | tar xz
-PJ="$WORK/pjproject-$PJ_VER"
+# ---- AMR-NB/WB codecs (static) ----
+AMR="$WORK/amr"; mkdir -p "$AMR"
+for pkg in "opencore-amr-$AMR_VER" "vo-amrwbenc-$VOAMR_VER"; do
+  curl -fL "https://downloads.sourceforge.net/opencore-amr/$pkg.tar.gz" | tar xz
+  ( cd "$pkg"
+    CC="aarch64-linux-android$API-clang" CXX="aarch64-linux-android$API-clang++" \
+    AR=llvm-ar RANLIB=llvm-ranlib CFLAGS="-O2 -fPIC" CXXFLAGS="-O2 -fPIC" \
+    ./configure --host=aarch64-linux-android --prefix="$AMR" --disable-shared --enable-static
+    make -j"$(nproc)"
+    make install )
+done
+
+# ---- JFC-pjproject (pjproject + the router's +sip.instance patch) ----
+git clone --depth 1 --branch jfc-rustone-2.17 https://github.com/JFC-Group/JFC-pjproject.git pjproject
+PJ="$WORK/pjproject"
 cd "$PJ"
 cat > pjlib/include/pj/config_site.h <<'CS'
 #define PJ_CONFIG_ANDROID 1
 #include <pj/config_site_sample.h>
+#define PJMEDIA_HAS_OPENCORE_AMRNB_CODEC 1
+#define PJMEDIA_HAS_OPENCORE_AMRWB_CODEC 1
 CS
-TARGET_ABI=arm64-v8a ./configure-android --use-ndk-cflags --with-ssl="$WORK/ssl"
+TARGET_ABI=arm64-v8a ./configure-android --use-ndk-cflags --with-ssl="$WORK/ssl" \
+    --with-opencore-amr="$AMR" --with-opencore-amrwbenc="$AMR"
 make dep && make -j"$(nproc)"
 
 # ---- SWIG Java bindings + libpjsua2.so ----
@@ -41,6 +58,6 @@ EP="$(find "$PJ" -name Endpoint.java -path '*pjsua2*' | head -1)"
 mkdir -p "$ROOT/app/src/main/jniLibs/arm64-v8a" "$ROOT/app/src/main/java/org/pjsip/pjsua2"
 cp "$SO" "$ROOT/app/src/main/jniLibs/arm64-v8a/"
 cp "$(dirname "$EP")"/*.java "$ROOT/app/src/main/java/org/pjsip/pjsua2/"
-CXX="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
-[ -f "$CXX" ] && cp "$CXX" "$ROOT/app/src/main/jniLibs/arm64-v8a/" || true
+CXXLIB="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
+[ -f "$CXXLIB" ] && cp "$CXXLIB" "$ROOT/app/src/main/jniLibs/arm64-v8a/" || true
 echo "PJSIP build done"
