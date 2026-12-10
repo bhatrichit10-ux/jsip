@@ -83,7 +83,6 @@ object SipManager {
             ep = Endpoint()
             ep.libCreate()
             log("step 3: libCreate ok")
-            if (!ep.libIsThreadRegistered()) ep.libRegisterThread("sipworker")
             val ec = EpConfig()
             ec.uaConfig.userAgent = "JioSip/0.1"
             logWriter = PjLogWriter()
