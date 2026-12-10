@@ -53,6 +53,8 @@ class MyAccount : Account() {
 object SipManager {
     lateinit var ep: Endpoint
     private var acc: MyAccount? = null
+    // PJSIP messages go to logcat (use the logcat button). Turn on to route them into the app log instead.
+    private const val USE_PJ_LOG_WRITER = false
     private var logWriter: PjLogWriter? = null
     private var ready = false
     @Volatile var current: MyCall? = null
@@ -73,7 +75,7 @@ object SipManager {
     }
 
     fun start(cfg: Cfg) = run("start") {
-        log("start: ABI=${android.os.Build.SUPPORTED_ABIS.joinToString()} sdk=${android.os.Build.VERSION.SDK_INT}")
+        log("start (build r4): ABI=${android.os.Build.SUPPORTED_ABIS.joinToString()} sdk=${android.os.Build.VERSION.SDK_INT}")
         if (!ready) {
             log("step 1: loading libraries")
             try { System.loadLibrary("c++_shared"); log("c++_shared loaded") }
@@ -83,12 +85,18 @@ object SipManager {
             ep = Endpoint()
             ep.libCreate()
             log("step 3: libCreate ok")
+            log("step 3a: creating EpConfig")
             val ec = EpConfig()
+            log("step 3b: EpConfig ok")
             ec.uaConfig.userAgent = "JioSip/0.1"
-            logWriter = PjLogWriter()
-            ec.logConfig.writer = logWriter
+            if (USE_PJ_LOG_WRITER) {
+                logWriter = PjLogWriter()
+                ec.logConfig.writer = logWriter
+                log("step 3c: pj log writer set")
+            }
             ec.logConfig.level = 5
-            ec.logConfig.consoleLevel = 4
+            ec.logConfig.consoleLevel = 5
+            log("step 3d: calling libInit")
             ep.libInit(ec)
             log("step 4: libInit ok")
 

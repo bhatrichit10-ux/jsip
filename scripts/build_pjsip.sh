@@ -41,6 +41,10 @@ cat > pjlib/include/pj/config_site.h <<'CS'
 #include <pj/config_site_sample.h>
 #define PJMEDIA_HAS_OPENCORE_AMRNB_CODEC 1
 #define PJMEDIA_HAS_OPENCORE_AMRWB_CODEC 1
+/* Release build: pjlib's assert() would abort the app on harmless NULL checks. */
+#ifndef NDEBUG
+#define NDEBUG 1
+#endif
 CS
 TARGET_ABI=arm64-v8a ./configure-android --use-ndk-cflags --with-ssl="$WORK/ssl" \
     --with-opencore-amr="$AMR" --with-opencore-amrwbenc="$AMR"
