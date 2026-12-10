@@ -1,6 +1,16 @@
 package com.example.jiosip
 
+import android.content.Context
+import android.media.AudioManager
+import android.media.Ringtone
+import android.media.RingtoneManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import org.pjsip.pjsua2.*
 import java.util.concurrent.Executors
 
@@ -10,19 +20,51 @@ data class Cfg(
     val contactParams: String, val headers: String
 )
 
-class PjLogWriter : LogWriter() {
-    override fun write(entry: LogEntry) { AppLog.w("pj: " + entry.msg.trimEnd()) }
+enum class Phase { IDLE, DIALING, RINGING, INCOMING, ACTIVE }
+
+/** Call state shown by the UI. */
+object CallUi {
+    var phase by mutableStateOf(Phase.IDLE)
+    var number by mutableStateOf("")
+    var status by mutableStateOf("")
+    var startMs by mutableStateOf(0L)
+    var muted by mutableStateOf(false)
+    var speaker by mutableStateOf(false)
+    var notice by mutableStateOf("")
 }
 
+object RegUi {
+    var text by mutableStateOf("Not registered")
+    var ok by mutableStateOf(false)
+}
+
+fun numberFromUri(uri: String): String = Regex("sip:([^@>;]+)").find(uri)?.groupValues?.get(1) ?: uri
+
 class MyCall(acc: Account, id: Int = -1) : Call(acc, id) {
+    @Volatile var outgoing = true
+    @Volatile var confirmedAt = 0L
+    @Volatile var audio: AudioMedia? = null
+    @Volatile var number = ""
+
     override fun onCallState(prm: OnCallStateParam) {
         val ci = getInfo()
         SipManager.log("Call: ${ci.stateText} (${ci.lastStatusCode})")
-        if (ci.state == pjsip_inv_state.PJSIP_INV_STATE_DISCONNECTED) {
-            SipManager.current = null
-            delete()
+        when (ci.state) {
+            pjsip_inv_state.PJSIP_INV_STATE_CALLING -> { CallUi.phase = Phase.DIALING; CallUi.status = "Calling…" }
+            pjsip_inv_state.PJSIP_INV_STATE_EARLY -> if (outgoing) { CallUi.phase = Phase.RINGING; CallUi.status = "Ringing…" }
+            pjsip_inv_state.PJSIP_INV_STATE_CONFIRMED -> {
+                confirmedAt = System.currentTimeMillis()
+                CallUi.startMs = confirmedAt
+                CallUi.phase = Phase.ACTIVE
+                SipManager.stopRing()
+            }
+            pjsip_inv_state.PJSIP_INV_STATE_DISCONNECTED -> {
+                SipManager.onCallEnded(this, ci.lastStatusCode, ci.lastReason)
+                delete()
+            }
         }
     }
+
     override fun onCallMediaState(prm: OnCallMediaStateParam) {
         val ci = getInfo()
         for (i in 0 until ci.media.size) {
@@ -30,8 +72,9 @@ class MyCall(acc: Account, id: Int = -1) : Call(acc, id) {
             if (m.type == pjmedia_type.PJMEDIA_TYPE_AUDIO &&
                 m.status == pjsua_call_media_status.PJSUA_CALL_MEDIA_ACTIVE) {
                 val am = AudioMedia.typecastFromMedia(getMedia(i.toLong()))
+                audio = am
                 val adm = SipManager.ep.audDevManager()
-                adm.captureDevMedia.startTransmit(am)
+                if (!CallUi.muted) adm.captureDevMedia.startTransmit(am)
                 am.startTransmit(adm.playbackDevMedia)
             }
         }
@@ -40,28 +83,49 @@ class MyCall(acc: Account, id: Int = -1) : Call(acc, id) {
 
 class MyAccount : Account() {
     override fun onRegState(prm: OnRegStateParam) {
-        SipManager.log("Registration: ${prm.code} ${prm.reason}")
-        SipManager.regCb?.invoke(prm.code)
+        val code = prm.code
+        SipManager.log("Registration: $code ${prm.reason}")
+        RegUi.ok = code / 100 == 2
+        RegUi.text = if (RegUi.ok) "Registered" else "Registration failed: $code ${prm.reason}"
+        SipManager.regCb?.invoke(code)
     }
+
     override fun onIncomingCall(prm: OnIncomingCallParam) {
         val c = MyCall(this, prm.callId)
+        c.outgoing = false
+        c.number = numberFromUri(c.getInfo().remoteUri)
+        if (SipManager.current != null) {
+            val p = CallOpParam(); p.statusCode = pjsip_status_code.PJSIP_SC_BUSY_HERE
+            c.hangup(p)
+            return
+        }
         SipManager.current = c
-        SipManager.log("Incoming call from ${c.getInfo().remoteUri} - tap Answer")
+        CallUi.number = c.number
+        CallUi.phase = Phase.INCOMING
+        CallUi.status = "Incoming call"
+        CallUi.muted = false
+        CallUi.speaker = false
+        SipManager.startRing()
+        val p = CallOpParam(); p.statusCode = pjsip_status_code.PJSIP_SC_RINGING
+        c.answer(p)
     }
 }
 
 object SipManager {
     lateinit var ep: Endpoint
-    private var acc: MyAccount? = null
-    // PJSIP messages go to logcat (use the logcat button). Turn on to route them into the app log instead.
-    private const val USE_PJ_LOG_WRITER = false
-    private var logWriter: PjLogWriter? = null
+    @Volatile private var acc: MyAccount? = null
     private var ready = false
+    private var appCtx: Context? = null
     @Volatile var current: MyCall? = null
     @Volatile var regCb: ((Int) -> Unit)? = null
     private var domain = ""
+    private var proxyHost = ""
+    private var transport = "tls"
+    private var ringtone: Ringtone? = null
+    private val main = Handler(Looper.getMainLooper())
     private val exec = Executors.newSingleThreadExecutor()
 
+    fun init(ctx: Context) { appCtx = ctx.applicationContext }
     fun log(s: String) = AppLog.w(s)
 
     private fun run(name: String, block: () -> Unit) = exec.execute {
@@ -70,53 +134,29 @@ object SipManager {
             block()
         } catch (e: Throwable) {
             log("ERROR in $name: " + Log.getStackTraceString(e))
-            log("If init failed, fully close the app and try again.")
         }
     }
 
     fun start(cfg: Cfg) = run("start") {
-        log("start (build r4): ABI=${android.os.Build.SUPPORTED_ABIS.joinToString()} sdk=${android.os.Build.VERSION.SDK_INT}")
+        RegUi.ok = false
+        RegUi.text = "Registering…"
         if (!ready) {
-            log("step 1: loading libraries")
-            try { System.loadLibrary("c++_shared"); log("c++_shared loaded") }
-            catch (t: Throwable) { log("c++_shared not loaded: ${t.message}") }
+            try { System.loadLibrary("c++_shared") } catch (_: Throwable) {}
             System.loadLibrary("pjsua2")
-            log("step 2: libpjsua2 loaded")
             ep = Endpoint()
             ep.libCreate()
-            log("step 3: libCreate ok")
-            log("step 3a: creating EpConfig")
             val ec = EpConfig()
-            log("step 3b: EpConfig ok")
-            ec.uaConfig.userAgent = "JioSip/0.1"
-            if (USE_PJ_LOG_WRITER) {
-                logWriter = PjLogWriter()
-                ec.logConfig.writer = logWriter
-                log("step 3c: pj log writer set")
-            }
+            ec.uaConfig.userAgent = "JioSip/0.2"
             ec.logConfig.level = 5
             ec.logConfig.consoleLevel = 5
-            log("step 3d: calling libInit")
             ep.libInit(ec)
-            log("step 4: libInit ok")
-
             val tc = TransportConfig()
             tc.tlsConfig.verifyServer = false
             tc.tlsConfig.verifyClient = false
-            log("step 5: creating TLS transport")
-            try { ep.transportCreate(pjsip_transport_type_e.PJSIP_TRANSPORT_TLS, tc); log("TLS transport ok") }
-            catch (e: Throwable) { log("TLS transport failed: $e") }
-            log("step 6: creating TCP transport")
-            try { ep.transportCreate(pjsip_transport_type_e.PJSIP_TRANSPORT_TCP, TransportConfig()); log("TCP transport ok") }
-            catch (e: Throwable) { log("TCP transport failed: $e") }
-            log("step 7: creating UDP transport")
-            try { ep.transportCreate(pjsip_transport_type_e.PJSIP_TRANSPORT_UDP, TransportConfig()); log("UDP transport ok") }
-            catch (e: Throwable) { log("UDP transport failed: $e") }
-
-            log("step 8: libStart")
+            try { ep.transportCreate(pjsip_transport_type_e.PJSIP_TRANSPORT_TLS, tc) } catch (e: Throwable) { log("TLS transport failed: $e") }
+            try { ep.transportCreate(pjsip_transport_type_e.PJSIP_TRANSPORT_TCP, TransportConfig()) } catch (_: Throwable) {}
+            try { ep.transportCreate(pjsip_transport_type_e.PJSIP_TRANSPORT_UDP, TransportConfig()) } catch (_: Throwable) {}
             ep.libStart()
-            log("step 9: libStart ok")
-
             val list = StringBuilder()
             val codecs = ep.codecEnum2()
             for (i in 0 until codecs.size) {
@@ -129,26 +169,27 @@ object SipManager {
                 }
                 ep.codecSetPriority(id, prio)
             }
-            log("Codecs in this build: $list")
+            log("Codecs: $list")
             ready = true
         }
 
-        log("step 10: building account config")
         domain = cfg.domain
+        proxyHost = cfg.proxy
+        transport = cfg.transport.lowercase()
         acc?.delete()
-        val tl = cfg.transport.lowercase()
-        val tp = if (tl == "udp") "" else ";transport=$tl"
+        val tp = if (transport == "udp") "" else ";transport=$transport"
         val ac = AccountConfig()
-        val user = if (cfg.username.contains("@")) cfg.username else "${cfg.username}@${cfg.domain}"
+        val user = fixUsername(cfg.username, cfg.domain)
         ac.idUri = "sip:$user"
         ac.regConfig.registrarUri = "sip:${cfg.domain}$tp"
         ac.regConfig.timeoutSec = 86400
         ac.sipConfig.authCreds.add(AuthCredInfo("digest", "*", cfg.authId, 0, cfg.password))
-        // Only when a manual +sip.instance is given: switch off PJSIP's own instance id.
-        if (cfg.instanceId.isNotBlank()) ac.natConfig.sipOutboundUse = 0
         if (cfg.proxy.isNotBlank()) ac.sipConfig.proxies.add("sip:${cfg.proxy}$tp;lr")
         val cp = StringBuilder()
-        if (cfg.instanceId.isNotBlank()) cp.append(";+sip.instance=\"${cfg.instanceId}\"")
+        if (cfg.instanceId.isNotBlank()) {
+            ac.natConfig.sipOutboundUse = 0
+            cp.append(";+sip.instance=\"${cfg.instanceId}\"")
+        }
         cp.append(cfg.contactParams)
         ac.sipConfig.contactParams = cp.toString()
         for (line in cfg.headers.lines()) {
@@ -161,26 +202,115 @@ object SipManager {
             }
         }
         ac.natConfig.udpKaIntervalSec = 15
-        log("step 11: account id=${ac.idUri} registrar=${ac.regConfig.registrarUri} contact params=${cp}")
+        log("Registering as ${ac.idUri} via ${cfg.proxy}")
         val a = MyAccount()
         a.create(ac)
         acc = a
-        log("step 12: account created, waiting for registration result")
     }
 
-    fun dial(number: String) = run("dial") {
-        val a = acc ?: return@run log("Not registered")
-        val c = MyCall(a)
-        current = c
-        val target = if (number.contains("@")) number else "$number@$domain"
-        log("Dialing sip:$target")
-        c.makeCall("sip:$target", CallOpParam(true))
+    fun dial(raw: String) {
+        val ctx = appCtx
+        if (acc == null) { CallUi.notice = "Not registered yet - check Settings"; return }
+        if (current != null || CallUi.phase != Phase.IDLE) return
+        val num = normalizeNumber(raw, if (ctx != null) ConfigStore.get(ctx, "dialPrefix", "+91") else "")
+        if (num.isEmpty()) return
+        CallUi.number = num
+        CallUi.phase = Phase.DIALING
+        CallUi.status = "Calling…"
+        CallUi.muted = false
+        CallUi.speaker = false
+        run("dial") {
+            val a = acc
+            if (a == null) { resetCall(); return@run }
+            val c = MyCall(a)
+            c.number = num
+            c.outgoing = true
+            current = c
+            setAudioMode(true)
+            val viaProxy = ctx == null || ConfigStore.get(ctx, "destViaProxy", "1") == "1"
+            val host = if (viaProxy && proxyHost.isNotBlank()) proxyHost else domain
+            val tp = if (transport == "udp") "" else ";transport=$transport"
+            val uri = if (num.contains("@")) "sip:$num" else "sip:$num@$host$tp"
+            log("Dialing $uri")
+            try { c.makeCall(uri, CallOpParam(true)) }
+            catch (e: Throwable) {
+                log("makeCall failed: ${e.message}")
+                CallUi.notice = "Could not start the call"
+                current = null
+                resetCall()
+            }
+        }
     }
 
     fun answer() = run("answer") {
+        stopRing()
+        setAudioMode(true)
         val p = CallOpParam(); p.statusCode = pjsip_status_code.PJSIP_SC_OK
         current?.answer(p)
     }
 
-    fun hangup() = run("hangup") { current?.hangup(CallOpParam(true)) }
+    fun hangup() = run("hangup") {
+        stopRing()
+        current?.hangup(CallOpParam(true))
+    }
+
+    fun toggleMute() = run("mute") {
+        val am = current?.audio
+        val nowMuted = !CallUi.muted
+        if (am != null) {
+            val cap = ep.audDevManager().captureDevMedia
+            if (nowMuted) cap.stopTransmit(am) else cap.startTransmit(am)
+        }
+        CallUi.muted = nowMuted
+    }
+
+    @Suppress("DEPRECATION")
+    fun toggleSpeaker() {
+        val ctx = appCtx ?: return
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val on = !CallUi.speaker
+        am.isSpeakerphoneOn = on
+        CallUi.speaker = on
+    }
+
+    fun onCallEnded(call: MyCall, code: Int, reason: String) {
+        val now = System.currentTimeMillis()
+        val dur = if (call.confirmedAt > 0) ((now - call.confirmedAt) / 1000).toInt() else 0
+        val missed = !call.outgoing && call.confirmedAt == 0L
+        if (call.number.isNotEmpty()) CallLogStore.add(CallEntry(call.number, call.outgoing, missed, now, dur))
+        if (call.outgoing && call.confirmedAt == 0L && code != 487 && code != 200) CallUi.notice = "Call failed: $code $reason"
+        if (current === call) { current = null; resetCall() }
+    }
+
+    private fun resetCall() {
+        stopRing()
+        setAudioMode(false)
+        CallUi.phase = Phase.IDLE
+        CallUi.status = ""
+        CallUi.number = ""
+        CallUi.muted = false
+        CallUi.speaker = false
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setAudioMode(on: Boolean) {
+        val ctx = appCtx ?: return
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        am.mode = if (on) AudioManager.MODE_IN_COMMUNICATION else AudioManager.MODE_NORMAL
+        if (!on) am.isSpeakerphoneOn = false
+    }
+
+    fun startRing() {
+        val ctx = appCtx ?: return
+        main.post {
+            try {
+                val r = RingtoneManager.getRingtone(ctx, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
+                if (Build.VERSION.SDK_INT >= 28) r.isLooping = true
+                r.play()
+                ringtone = r
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun stopRing() { main.post { try { ringtone?.stop() } catch (_: Throwable) {}; ringtone = null } }
 }
