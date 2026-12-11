@@ -40,6 +40,10 @@ object RegUi {
 
 fun numberFromUri(uri: String): String = Regex("sip:([^@>;]+)").find(uri)?.groupValues?.get(1) ?: uri
 
+class PjLogWriter : LogWriter() {
+    override fun write(entry: LogEntry) { AppLog.w("pj: " + entry.msg.trimEnd()) }
+}
+
 class MyCall(acc: Account, id: Int = -1) : Call(acc, id) {
     @Volatile var outgoing = true
     @Volatile var confirmedAt = 0L
@@ -136,6 +140,7 @@ object SipManager {
     private var domain = ""
     private var proxyHost = ""
     private var transport = "tls"
+    private var logWriter: PjLogWriter? = null
     private var ringtone: Ringtone? = null
     private val buddies = ArrayList<Buddy>()
     private val main = Handler(Looper.getMainLooper())
@@ -162,9 +167,15 @@ object SipManager {
             ep = Endpoint()
             ep.libCreate()
             val ec = EpConfig()
-            ec.uaConfig.userAgent = "JioSip/0.3"
+            ec.uaConfig.userAgent = "JioSip/0.3.1"
             ec.logConfig.level = 5
             ec.logConfig.consoleLevel = 5
+            val trace = appCtx?.let { ConfigStore.get(it, "sipTrace", "0") == "1" } ?: false
+            if (trace) {
+                logWriter = PjLogWriter()
+                ec.logConfig.writer = logWriter
+                log("SIP traffic capture is on")
+            }
             ep.libInit(ec)
             val tc = TransportConfig()
             tc.tlsConfig.verifyServer = false
@@ -199,6 +210,8 @@ object SipManager {
         ac.idUri = "sip:$user"
         ac.regConfig.registrarUri = "sip:${cfg.domain}$tp"
         ac.regConfig.timeoutSec = 86400
+        ac.regConfig.retryIntervalSec = 30
+        ac.regConfig.firstRetryIntervalSec = 5
         ac.sipConfig.authCreds.add(AuthCredInfo("digest", "*", cfg.authId, 0, cfg.password))
         if (cfg.proxy.isNotBlank()) ac.sipConfig.proxies.add("sip:${cfg.proxy}$tp;lr")
         val cp = StringBuilder()

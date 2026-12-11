@@ -410,7 +410,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             ApiCard()
             AdvancedCard()
             LogCard()
-            Text("JioSip v0.3", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("JioSip v0.3.1", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -527,8 +527,14 @@ private fun AdvancedCard() {
 @Composable
 private fun LogCard() {
     val clip = LocalClipboardManager.current
+    val ctx = LocalContext.current
     var shown by remember { mutableStateOf("") }
+    var trace by remember { mutableStateOf(ConfigStore.get(ctx, "sipTrace", "0") == "1") }
     SectionCard("Diagnostics") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Capture SIP traffic in the log (restart the app)", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            Switch(checked = trace, onCheckedChange = { trace = it; ConfigStore.put(ctx, "sipTrace", if (it) "1" else "0") })
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { shown = AppLog.read().takeLast(4000) }) { Text("Show log") }
             OutlinedButton(onClick = { clip.setText(AnnotatedString(AppLog.read())) }) { Text("Copy log") }
