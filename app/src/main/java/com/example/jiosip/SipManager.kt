@@ -90,6 +90,21 @@ class MyAccount : Account() {
         SipManager.regCb?.invoke(code)
     }
 
+    override fun onInstantMessage(prm: OnInstantMessageParam) {
+        val from = numberFromUri(prm.fromUri)
+        val ct = prm.contentType
+        SipManager.log("MESSAGE from $from type=$ct len=${prm.msgBody.length}")
+        if (ct.startsWith("text/plain", true)) MessageStore.addIncoming(from, prm.msgBody.trim())
+        else SipManager.log("Message not shown (type $ct): " + prm.msgBody.take(120))
+    }
+
+    override fun onInstantMessageStatus(prm: OnInstantMessageStatusParam) {
+        val code = prm.code
+        SipManager.log("MESSAGE status: $code ${prm.reason}")
+        val ok = code / 100 == 2
+        MessageStore.setStatus(numberFromUri(prm.toUri), prm.msgBody, if (ok) "Sent" else "Failed ($code ${prm.reason})")
+    }
+
     override fun onIncomingCall(prm: OnIncomingCallParam) {
         val c = MyCall(this, prm.callId)
         c.outgoing = false
@@ -122,6 +137,7 @@ object SipManager {
     private var proxyHost = ""
     private var transport = "tls"
     private var ringtone: Ringtone? = null
+    private val buddies = ArrayList<Buddy>()
     private val main = Handler(Looper.getMainLooper())
     private val exec = Executors.newSingleThreadExecutor()
 
@@ -146,7 +162,7 @@ object SipManager {
             ep = Endpoint()
             ep.libCreate()
             val ec = EpConfig()
-            ec.uaConfig.userAgent = "JioSip/0.2"
+            ec.uaConfig.userAgent = "JioSip/0.3"
             ec.logConfig.level = 5
             ec.logConfig.consoleLevel = 5
             ep.libInit(ec)
@@ -238,6 +254,53 @@ object SipManager {
                 CallUi.notice = "Could not start the call"
                 current = null
                 resetCall()
+            }
+        }
+    }
+
+    fun sendDtmf(d: String) = run("dtmf") { current?.dialDtmf(d) }
+
+    fun sendMessage(raw: String, text: String) {
+        val ctx = appCtx
+        if (acc == null) { CallUi.notice = "Not registered yet - check Settings"; return }
+        val num = normalizeNumber(raw, if (ctx != null) ConfigStore.get(ctx, "dialPrefix", "+91") else "")
+        if (num.isEmpty() || text.isEmpty()) return
+        MessageStore.addOutgoing(num, text)
+        run("sms") {
+            val a = acc
+            if (a == null) { MessageStore.setStatus(num, text, "Failed (not registered)"); return@run }
+            val viaProxy = ctx == null || ConfigStore.get(ctx, "destViaProxy", "1") == "1"
+            val host = if (viaProxy && proxyHost.isNotBlank()) proxyHost else domain
+            val tp = if (transport == "udp") "" else ";transport=$transport"
+            val uri = if (num.contains("@")) "sip:$num" else "sip:$num@$host$tp"
+            val ctype = (if (ctx != null) ConfigStore.get(ctx, "msgContentType", "text/plain") else "text/plain").ifBlank { "text/plain" }
+            try {
+                val b = Buddy()
+                val bc = BuddyConfig()
+                bc.uri = uri
+                bc.subscribe = false
+                b.create(a, bc)
+                val p = SendInstantMessageParam()
+                p.contentType = ctype
+                p.content = text
+                if (ctx != null) {
+                    for (line in ConfigStore.get(ctx, "msgHeaders").lines()) {
+                        val i = line.indexOf(':')
+                        if (i > 0) {
+                            val h = SipHeader()
+                            h.hName = line.substring(0, i).trim()
+                            h.hValue = line.substring(i + 1).trim()
+                            p.txOption.headers.add(h)
+                        }
+                    }
+                }
+                log("MESSAGE -> $uri ($ctype)")
+                b.sendInstantMessage(p)
+                buddies.add(b)
+                while (buddies.size > 20) buddies.removeAt(0).delete()
+            } catch (e: Throwable) {
+                log("send message failed: ${e.message}")
+                MessageStore.setStatus(num, text, "Failed (" + (e.message?.lines()?.firstOrNull() ?: "error") + ")")
             }
         }
     }

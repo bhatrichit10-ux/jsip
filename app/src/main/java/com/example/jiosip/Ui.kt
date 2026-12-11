@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
@@ -92,8 +93,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val Green = Color(0xFF2E7D32)
-private val Red = Color(0xFFC62828)
+val Green = Color(0xFF2E7D32)
+val Red = Color(0xFFC62828)
 
 // ---------------------------------------------------------------- root
 
@@ -103,14 +104,18 @@ fun AppRoot() {
     var showSettings by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) }
     var number by remember { mutableStateOf("") }
+    var thread by remember { mutableStateOf<String?>(null) }
     val notice = CallUi.notice
     LaunchedEffect(notice) {
         if (notice.isNotEmpty()) { Toast.makeText(ctx, notice, Toast.LENGTH_LONG).show(); CallUi.notice = "" }
     }
     BackHandler(enabled = showSettings && CallUi.phase == Phase.IDLE) { showSettings = false }
+    BackHandler(enabled = thread != null && !showSettings && CallUi.phase == Phase.IDLE) { thread = null }
     Box(Modifier.fillMaxSize()) {
+        val t = thread
         if (showSettings) SettingsScreen(onBack = { showSettings = false })
-        else MainScaffold(tab, { tab = it }, number, { number = it }, { showSettings = true })
+        else if (t != null) ThreadScreen(t) { thread = null }
+        else MainScaffold(tab, { tab = it }, number, { number = it }, { showSettings = true }, { thread = it })
         if (CallUi.phase != Phase.IDLE) InCallScreen()
     }
 }
@@ -119,8 +124,8 @@ private class NavItem(val label: String, val icon: ImageVector)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainScaffold(tab: Int, onTab: (Int) -> Unit, number: String, onNumber: (String) -> Unit, onSettings: () -> Unit) {
-    val items = listOf(NavItem("Keypad", Icons.Filled.Dialpad), NavItem("Recents", Icons.Filled.History), NavItem("Contacts", Icons.Filled.Contacts))
+fun MainScaffold(tab: Int, onTab: (Int) -> Unit, number: String, onNumber: (String) -> Unit, onSettings: () -> Unit, onMessage: (String) -> Unit) {
+    val items = listOf(NavItem("Keypad", Icons.Filled.Dialpad), NavItem("Recents", Icons.Filled.History), NavItem("Messages", Icons.Filled.Sms), NavItem("Contacts", Icons.Filled.Contacts))
     Scaffold(
         topBar = {
             TopAppBar(
@@ -144,7 +149,8 @@ fun MainScaffold(tab: Int, onTab: (Int) -> Unit, number: String, onNumber: (Stri
             when (tab) {
                 0 -> DialerScreen(number, onNumber)
                 1 -> RecentsScreen { SipManager.dial(it) }
-                else -> ContactsScreen { SipManager.dial(it) }
+                2 -> MessagesScreen(onMessage)
+                else -> ContactsScreen({ SipManager.dial(it) }, onMessage)
             }
         }
     }
@@ -250,7 +256,7 @@ fun RecentsScreen(onCall: (String) -> Unit) {
 // ---------------------------------------------------------------- contacts
 
 @Composable
-fun ContactsScreen(onCall: (String) -> Unit) {
+fun ContactsScreen(onCall: (String) -> Unit, onMessage: (String) -> Unit) {
     val ctx = LocalContext.current
     var granted by remember { mutableStateOf(ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
@@ -280,6 +286,7 @@ fun ContactsScreen(onCall: (String) -> Unit) {
                     headlineContent = { Text(c.name) },
                     supportingContent = { Text(c.numbers.first() + if (c.numbers.size > 1) "  +${c.numbers.size - 1} more" else "") },
                     leadingContent = { Avatar(c.name) },
+                    trailingContent = { IconButton(onClick = { onMessage(c.numbers[0]) }) { Icon(Icons.Filled.Sms, "Message") } },
                     modifier = Modifier.clickable { if (c.numbers.size == 1) onCall(c.numbers[0]) else pick = c }
                 )
             }
@@ -303,37 +310,64 @@ fun InCallScreen() {
     val phase = CallUi.phase
     val name = ContactsRepo.nameFor(CallUi.number)
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var showPad by remember { mutableStateOf(false) }
+    var typed by remember { mutableStateOf("") }
     LaunchedEffect(phase) { while (true) { delay(1000); now = System.currentTimeMillis() } }
     val status = if (phase == Phase.ACTIVE) {
         val s = ((now - CallUi.startMs) / 1000).coerceAtLeast(0)
         "%d:%02d".format(s / 60, s % 60)
     } else CallUi.status
+    val rows = listOf(
+        listOf("1" to "", "2" to "ABC", "3" to "DEF"),
+        listOf("4" to "GHI", "5" to "JKL", "6" to "MNO"),
+        listOf("7" to "PQRS", "8" to "TUV", "9" to "WXYZ"),
+        listOf("*" to "", "0" to "+", "#" to "")
+    )
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.weight(1f))
-            Avatar(name ?: CallUi.number.ifEmpty { "?" }, 120)
-            Spacer(Modifier.height(24.dp))
-            Text(name ?: CallUi.number, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
-            if (name != null) Text(CallUi.number, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(8.dp))
-            Text(status, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.weight(1.4f))
+            if (showPad && phase == Phase.ACTIVE) {
+                Text(name ?: CallUi.number, style = MaterialTheme.typography.titleMedium)
+                Text(status, color = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.height(8.dp))
+                Text(typed.takeLast(18), style = MaterialTheme.typography.headlineMedium, maxLines = 1, modifier = Modifier.height(44.dp))
+                rows.forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                        row.forEach { (m, s) -> KeyButton(m, s, { typed += m; SipManager.sendDtmf(m) }) }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+            } else {
+                Avatar(name ?: CallUi.number.ifEmpty { "?" }, 120)
+                Spacer(Modifier.height(24.dp))
+                Text(name ?: CallUi.number, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+                if (name != null) Text(CallUi.number, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                Text(status, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            }
+            Spacer(Modifier.weight(1f))
             if (phase != Phase.INCOMING) {
-                Row(horizontalArrangement = Arrangement.spacedBy(40.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        FilledIconToggleButton(checked = CallUi.muted, onCheckedChange = { SipManager.toggleMute() }, modifier = Modifier.size(64.dp)) {
+                        FilledIconToggleButton(checked = CallUi.muted, onCheckedChange = { SipManager.toggleMute() }, modifier = Modifier.size(60.dp)) {
                             Icon(if (CallUi.muted) Icons.Filled.MicOff else Icons.Filled.Mic, "Mute")
                         }
                         Text("Mute", style = MaterialTheme.typography.labelMedium)
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        FilledIconToggleButton(checked = CallUi.speaker, onCheckedChange = { SipManager.toggleSpeaker() }, modifier = Modifier.size(64.dp)) {
+                        FilledIconToggleButton(checked = showPad, onCheckedChange = { showPad = it }, enabled = phase == Phase.ACTIVE, modifier = Modifier.size(60.dp)) {
+                            Icon(Icons.Filled.Dialpad, "Keypad")
+                        }
+                        Text("Keypad", style = MaterialTheme.typography.labelMedium)
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        FilledIconToggleButton(checked = CallUi.speaker, onCheckedChange = { SipManager.toggleSpeaker() }, modifier = Modifier.size(60.dp)) {
                             Icon(Icons.Filled.VolumeUp, "Speaker")
                         }
                         Text("Speaker", style = MaterialTheme.typography.labelMedium)
                     }
                 }
-                Spacer(Modifier.height(48.dp))
+                Spacer(Modifier.height(24.dp))
             }
             if (phase == Phase.INCOMING) {
                 Row(horizontalArrangement = Arrangement.spacedBy(72.dp)) {
@@ -349,7 +383,7 @@ fun InCallScreen() {
                     Icon(Icons.Filled.CallEnd, "Hang up")
                 }
             }
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -372,15 +406,17 @@ fun SettingsScreen(onBack: () -> Unit) {
             StatusCard()
             RouterCard()
             DialingCard()
+            MessagesCard()
+            ApiCard()
             AdvancedCard()
             LogCard()
-            Text("JioSip v0.2", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("JioSip v0.3", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
 @Composable
-private fun SectionCard(title: String, content: @Composable () -> Unit) {
+fun SectionCard(title: String, content: @Composable () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
