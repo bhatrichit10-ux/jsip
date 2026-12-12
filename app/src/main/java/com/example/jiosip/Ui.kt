@@ -410,7 +410,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             ApiCard()
             AdvancedCard()
             LogCard()
-            Text("JioSip v0.3.1", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("JioSip v0.3.2", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

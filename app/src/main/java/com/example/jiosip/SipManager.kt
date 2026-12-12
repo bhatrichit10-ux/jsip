@@ -159,6 +159,7 @@ object SipManager {
     }
 
     fun start(cfg: Cfg) = run("start") {
+        if (cfg.username.isBlank() || cfg.domain.isBlank()) { RegUi.text = "Not configured"; return@run }
         RegUi.ok = false
         RegUi.text = "Registering…"
         if (!ready) {
@@ -167,7 +168,7 @@ object SipManager {
             ep = Endpoint()
             ep.libCreate()
             val ec = EpConfig()
-            ec.uaConfig.userAgent = "JioSip/0.3.1"
+            ec.uaConfig.userAgent = "JioSip/0.3.2"
             ec.logConfig.level = 5
             ec.logConfig.consoleLevel = 5
             val trace = appCtx?.let { ConfigStore.get(it, "sipTrace", "0") == "1" } ?: false
@@ -216,8 +217,9 @@ object SipManager {
         if (cfg.proxy.isNotBlank()) ac.sipConfig.proxies.add("sip:${cfg.proxy}$tp;lr")
         val cp = StringBuilder()
         if (cfg.instanceId.isNotBlank()) {
-            ac.natConfig.sipOutboundUse = 0
-            cp.append(";+sip.instance=\"${cfg.instanceId}\"")
+            val inst = cfg.instanceId.trim().let { if (it.startsWith("<")) it else "<$it>" }
+            ac.natConfig.sipOutboundInstanceId = inst
+            log("Using instance id $inst")
         }
         cp.append(cfg.contactParams)
         ac.sipConfig.contactParams = cp.toString()

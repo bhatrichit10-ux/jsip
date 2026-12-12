@@ -14,10 +14,14 @@ object RouterSetup {
     private var otpHost = ""
     private var lastAuto = 0L
 
-    private fun apply(ctx: Context, p: Provisioned) {
+    private fun apply(ctx: Context, p: Provisioned, name: String) {
         val user = fixUsername(p.username, p.domain)
         val authId = if (p.authId.contains("@")) p.authId else "${p.authId}@${p.domain}"
-        ConfigStore.save(ctx, Cfg(user, authId, p.domain, p.password, p.proxy, "tls", "", "", ""))
+        // The router ties the password to the device name. PJSIP announces the phone's real hostname by itself,
+        // so for any other name the matching instance id has to be announced explicitly.
+        val sysName = try { android.system.Os.uname().nodename } catch (_: Throwable) { "localhost" }
+        val inst = if (name != sysName) Provisioner.instanceId(name) else ""
+        ConfigStore.save(ctx, Cfg(user, authId, p.domain, p.password, p.proxy, "tls", inst, "", ""))
         message = "Credentials received for $user"
         AppLog.w("Got credentials: user=$user domain=${p.domain} proxy=${p.proxy} validity=${p.validity}s")
         otpPending = false
@@ -36,9 +40,9 @@ object RouterSetup {
                 val host = found.first
                 AppLog.w("Router at $host, line ${found.second}")
                 if (mode == Mode.TEMPORARY) {
-                    apply(ctx, Provisioner.requestCredentials(host, name, mode))
+                    apply(ctx, Provisioner.requestCredentials(host, name, mode), name)
                 } else {
-                    try { apply(ctx, Provisioner.requestCredentials(host, name, mode)) }
+                    try { apply(ctx, Provisioner.requestCredentials(host, name, mode), name) }
                     catch (e: Refused) {
                         message = "Device not registered yet - asking the router to send an OTP…"
                         val s = Provisioner.registerDevice(host, name)
@@ -59,7 +63,7 @@ object RouterSetup {
         if (busy) return
         busy = true
         Thread {
-            try { apply(ctx, Provisioner.verifyOtp(otpHost, name, s, otp.trim())) }
+            try { apply(ctx, Provisioner.verifyOtp(otpHost, name, s, otp.trim()), name) }
             catch (e: Throwable) { message = e.message ?: "OTP step failed"; AppLog.w("OTP step failed: ${e.message}") }
             finally { busy = false }
         }.start()
