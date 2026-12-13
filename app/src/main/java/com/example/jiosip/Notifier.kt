@@ -45,7 +45,7 @@ object Notifier {
     fun status(ctx: Context): Notification {
         val text = if (CallUi.phase != Phase.IDLE) "In a call: " + (ContactsRepo.nameFor(CallUi.number) ?: CallUi.number) else RegUi.text
         return NotificationCompat.Builder(ctx, CH_STATUS)
-            .setSmallIcon(R.drawable.ic_stat_call).setContentTitle("JioSip").setContentText(text)
+            .setSmallIcon(R.drawable.ic_stat_call).setContentTitle("JSIP").setContentText(text)
             .setOngoing(true).setOnlyAlertOnce(true).setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(openApp(ctx, 1))
             .addAction(0, "Quit", action(ctx, 5, ActionReceiver.QUIT))

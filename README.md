@@ -1,11 +1,12 @@
-# JioSip
+<p align="center"><img src="docs/logo.svg" width="112" alt="JSIP logo"></p>
+<h1 align="center">JSIP</h1>
+<p align="center">Your landline, on Android. An independent open-source SIP client.</p>
+<p align="center"><a href="https://github.com/bhatrichit10-ux/jsip/actions/workflows/build.yml"><img alt="Build" src="https://github.com/bhatrichit10-ux/jsip/actions/workflows/build.yml/badge.svg"></a> <a href="../../releases"><img alt="Release" src="https://img.shields.io/github/v/release/bhatrichit10-ux/jsip?include_prereleases"></a> <a href="LICENSE"><img alt="GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a></p>
+<p align="center"><a href="../../releases">Download APK</a> · <a href="#set-up">Setup</a> · <a href="#local-api">API</a> · <a href="CONTRIBUTING.md">Contribute</a></p>
 
-**Your JioFiber / AirFiber landline number on your Android phone.**
-A free, open-source SIP phone that asks your home router for the line's credentials and sets itself up.
+Compatible with supported JioFiber / AirFiber voice lines. Android 7.0+, ARM64.
 
-[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
-
-> **Unofficial project.** JioSip is an independent community project. It is not made, endorsed or supported by
+> **Unofficial project.** JSIP is an independent community project. It is not made, endorsed or supported by
 > Reliance Jio. JioFiber and AirFiber are trademarks of their owners, used here only to say which routers it works with.
 > It uses the same local router interface the official apps use, on your own line. Use it at your own risk; it may not
 > be covered by your service terms.
@@ -19,7 +20,7 @@ A free, open-source SIP phone that asks your home router for the line's credenti
 - **Runs in the background** with a small notification: stays registered, rings with a full-screen call alert, shows missed calls, and can start at boot.
 - Hold, mute, **Bluetooth / headset / speaker routing**, a **block list**, and `tel:` links open the keypad.
 - Registers automatically, and asks the router for fresh credentials if the old ones are rejected.
-- Material 3 design with dynamic colour, motion and a first-run set-up guide.
+- Material 3 design with dynamic colour, spring feedback, expressive-style loading animations and a first-run setup guide.
 
 ## Requirements
 
@@ -31,7 +32,7 @@ A free, open-source SIP phone that asks your home router for the line's credenti
 
 1. Download the latest APK from the [Releases](../../releases) page.
 2. Allow installing apps from your browser or file manager, and open the APK.
-3. Open JioSip and allow the microphone (and contacts, if you want to call from them).
+3. Open JSIP and allow the microphone (and contacts, if you want to call from them).
 
 ## Set up
 
@@ -111,11 +112,13 @@ Builds run in GitHub Actions; no local Android Studio is needed.
    # secret KEY_PASS = the password you chose (store and key password must match)
    ```
 
-   Without the secrets the build still works but is signed with a throwaway debug key.
+   Without the secrets development builds still work with a debug key; automatic publishing is skipped. The application ID is `com.richit.jsip`.
 3. Open **Actions → Build → Run workflow**. The first run builds OpenSSL, the AMR libraries and PJSIP (about 20-30 minutes); later runs reuse the cache.
-4. Download the `JioSip-apk` artifact.
+4. Download the `JSIP-apk` artifact.
 
-**Releasing:** `git tag v1.0.0 && git push origin v1.0.0` builds a release APK and attaches it to a GitHub Release.
+**Releasing:** successful pushes to `main` publish signed pre-releases when signing secrets are configured. A `v*` tag publishes a stable release. Releases include APK, SHA-256 checksum and generated release notes. Development branches only upload artifacts. Verify downloaded files with `sha256sum -c SHA256SUMS`.
+
+Local builds: `./gradlew assembleDebug`; run unit tests with `./gradlew testDebugUnitTest` after building the native dependencies. The wrapper pins Gradle 8.11.1.
 
 ## Security and privacy notes
 
@@ -126,7 +129,7 @@ Builds run in GitHub Actions; no local Android Studio is needed.
 
 ## Credits
 
-JioSip stands on the work of others. See [CREDITS.md](CREDITS.md) for the full list and licences. In particular:
+JSIP stands on the work of others. See [CREDITS.md](CREDITS.md) for the full list and licences. In particular:
 
 - **[JFC-RusTone](https://github.com/JFC-Group/JFC-RusTone)** (JFC-Group), a desktop SIP softphone for JioFiber/AirFiber. Its source showed how the router's provisioning works, and its PJSIP fork makes the registration work.
 - **[RusTone](https://github.com/itsyourap/RusTone)** by **itsyourap**, which JFC-RusTone is forked from, and the JioFiber SIP write-ups from the same author.
@@ -135,6 +138,6 @@ JioSip stands on the work of others. See [CREDITS.md](CREDITS.md) for the full l
 
 ## License
 
-JioSip is free software under the [GNU General Public License v3.0](LICENSE). It links PJSIP, which is GPL-licensed, so
+JSIP is free software under the [GNU General Public License v3.0](LICENSE). It links PJSIP, which is GPL-licensed, so
 the whole app is distributed under the GPL and its source must stay available. The audio codecs carry their own licences,
 and AMR (and H.264, if ever added) may be subject to patents in some countries; check what applies to you before redistributing builds.

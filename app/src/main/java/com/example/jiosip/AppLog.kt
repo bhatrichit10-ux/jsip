@@ -19,7 +19,7 @@ object AppLog {
     fun w(s: String) {
         val t = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
         val line = "$t $s"
-        Log.i("JioSip", line)
+        Log.i("JSIP", line)
         try { file?.appendText(line + "\n") } catch (_: Throwable) {}
         ui?.invoke(line)
     }

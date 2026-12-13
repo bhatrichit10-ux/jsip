@@ -15,8 +15,10 @@ fun fixUsername(u: String, domain: String): String {
 
 /** A 10-digit number gets the country prefix (e.g. +91); anything else is only cleaned up. */
 fun normalizeNumber(raw: String, prefix: String): String {
-    val t = raw.trim().replace(Regex("[\\s\\-().]"), "")
-    if (t.contains("@") || t.startsWith("+")) return t
+    val trimmed = raw.trim()
+    if (trimmed.contains("@")) return trimmed
+    val t = trimmed.replace(Regex("[\\s\\-().]"), "")
+    if (t.startsWith("+")) return t
     if (prefix.isNotEmpty() && t.length == 10 && t.all { it.isDigit() }) return prefix + t
     return t
 }
