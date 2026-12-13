@@ -5,8 +5,6 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -67,7 +65,6 @@ private val AppShapes = Shapes(
     large = RoundedCornerShape(16.dp), extraLarge = RoundedCornerShape(28.dp)
 )
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AppTheme(content: @Composable () -> Unit) {
     val dark = isSystemInDarkTheme()
@@ -78,5 +75,5 @@ fun AppTheme(content: @Composable () -> Unit) {
         else -> LightColors
     }
     // Material 3 type scale (display / headline / title / body / label) with the system font.
-    MaterialTheme(colorScheme = scheme, shapes = AppShapes, typography = Typography(), motionScheme = MotionScheme.expressive(), content = content)
+    MaterialTheme(colorScheme = scheme, shapes = AppShapes, typography = Typography(), content = content)
 }

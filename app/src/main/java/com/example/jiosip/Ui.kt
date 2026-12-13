@@ -20,7 +20,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.spring
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -211,7 +210,7 @@ fun AppRoot() {
 
 private class NavItem(val label: String, val selected: ImageVector, val unselected: ImageVector)
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScaffold(tab: Int, onTab: (Int) -> Unit, number: String, onNumber: (String) -> Unit, onSettings: () -> Unit, onMessage: (String) -> Unit) {
     val items = listOfNotNull(
@@ -489,7 +488,6 @@ private fun RecentRow(e: CallEntry, timeFmt: SimpleDateFormat, onCall: (String) 
 // ---------------------------------------------------------------- contacts
 
 @OptIn(ExperimentalFoundationApi::class)
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ContactsScreen(onCall: (String) -> Unit, onMessage: (String) -> Unit) {
     val ctx = LocalContext.current
