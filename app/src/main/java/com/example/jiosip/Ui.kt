@@ -19,6 +19,10 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -200,7 +204,7 @@ fun AppRoot() {
 
 private class NavItem(val label: String, val selected: ImageVector, val unselected: ImageVector)
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun MainScaffold(tab: Int, onTab: (Int) -> Unit, number: String, onNumber: (String) -> Unit, onSettings: () -> Unit, onMessage: (String) -> Unit) {
     val items = listOfNotNull(
@@ -222,7 +226,7 @@ fun MainScaffold(tab: Int, onTab: (Int) -> Unit, number: String, onNumber: (Stri
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
                 )
                 AnimatedVisibility(visible = RegUi.text.startsWith("Registering")) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    LinearWavyProgressIndicator(Modifier.fillMaxWidth())
                 }
             }
         },
@@ -321,7 +325,7 @@ private fun SectionHeader(text: String) {
 fun KeyButton(main: String, sub: String, onClick: () -> Unit, onLong: (() -> Unit)? = null, width: Dp = 96.dp, height: Dp = 64.dp) {
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.92f else 1f, tween(80), label = "keyScale")
+    val scale by animateFloatAsState(if (pressed) 0.92f else 1f, spring(dampingRatio = 0.65f, stiffness = 700f), label = "keyScale")
     val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(height / 2)
     Surface(
@@ -446,7 +450,7 @@ fun RecentsScreen(onCall: (String) -> Unit) {
         groups.forEach { (day, entries) ->
             stickyHeader(key = day) { SectionHeader(day) }
             items(entries, key = { "${it.time}-${it.number}" }) { e ->
-                RecentRow(e, timeFmt, onCall, Modifier.animateItemPlacement())
+                RecentRow(e, timeFmt, onCall, Modifier.animateItem())
             }
         }
         item { TextButton(onClick = { CallLogStore.clear() }, Modifier.padding(horizontal = 8.dp)) { Text("Clear history") } }
@@ -478,6 +482,7 @@ private fun RecentRow(e: CallEntry, timeFmt: SimpleDateFormat, onCall: (String) 
 // ---------------------------------------------------------------- contacts
 
 @OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ContactsScreen(onCall: (String) -> Unit, onMessage: (String) -> Unit) {
     val ctx = LocalContext.current
@@ -512,7 +517,7 @@ fun ContactsScreen(onCall: (String) -> Unit, onMessage: (String) -> Unit) {
         }
         when {
             ContactsRepo.loading && ContactsRepo.contacts.isEmpty() ->
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingIndicator() }
             filtered.isEmpty() -> EmptyState(Icons.Rounded.Search, "No contacts found", "Try a different name or number.")
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
                 grouped.forEach { (letter, cs) ->
@@ -525,7 +530,7 @@ fun ContactsScreen(onCall: (String) -> Unit, onMessage: (String) -> Unit) {
                             trailingContent = {
                                 if (Flags.experimental) IconButton(onClick = { onMessage(c.numbers[0]) }) { Icon(Icons.Rounded.Sms, "Message") }
                             },
-                            modifier = Modifier.animateItemPlacement().clickable { if (c.numbers.size == 1) onCall(c.numbers[0]) else pick = c }
+                            modifier = Modifier.animateItem().clickable { if (c.numbers.size == 1) onCall(c.numbers[0]) else pick = c }
                         )
                     }
                 }
