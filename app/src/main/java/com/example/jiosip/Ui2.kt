@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
@@ -214,5 +215,105 @@ fun ApiCard() {
                 fontFamily = FontFamily.Monospace, fontSize = 10.sp
             )
         }
+    }
+}
+
+@Composable
+fun ExperimentalCard() {
+    val ctx = LocalContext.current
+    SectionCard("Experimental features") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Show Messages (SIP text messages)", Modifier.weight(1f))
+            Switch(checked = Flags.experimental, onCheckedChange = { Flags.set(ctx, it) })
+        }
+        Text(
+            "The JioFiber network currently refuses plain text messages (it only accepts the carrier SMS format, which this app cannot send yet). Leave this off unless you are testing.",
+            style = MaterialTheme.typography.bodySmall
+        )
+    }
+}
+
+@Composable
+fun AboutCard() {
+    val ctx = LocalContext.current
+    val uri = LocalUriHandler.current
+    val ver = remember { try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "" } catch (_: Throwable) { "" } }
+    SectionCard("About") {
+        Text("JioSip $ver", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "Free software under the GNU GPL v3. An unofficial, independent project: not made, endorsed or supported by Reliance Jio. " +
+                "JioFiber and AirFiber are trademarks of their owners, used only to say which routers it works with.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Text(
+            "Built on the work of JFC-RusTone and RusTone (JFC-Group, itsyourap), the JFC SIP Configuration Tool, PJSIP (Teluu), OpenSSL, " +
+                "opencore-amr and Jetpack Compose. Full credits and licences are in the project repository.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { uri.openUri("https://github.com/bhatrichit10-ux/jsip") }) { Text("Source code") }
+            OutlinedButton(onClick = { uri.openUri("https://github.com/JFC-Group/JFC-RusTone") }) { Text("JFC-RusTone") }
+        }
+    }
+}
+
+@Composable
+fun BackgroundCard() {
+    val ctx = LocalContext.current
+    var bg by remember { mutableStateOf(ConfigStore.get(ctx, "bg", "1") == "1") }
+    var boot by remember { mutableStateOf(ConfigStore.get(ctx, "boot", "1") == "1") }
+    SectionCard("Background") {
+        Text(
+            "Keep the app running so the line stays connected and calls ring when it is closed. A small notification shows while it runs.",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Keep running in the background", Modifier.weight(1f))
+            Switch(checked = bg, onCheckedChange = {
+                bg = it; ConfigStore.put(ctx, "bg", if (it) "1" else "0")
+                if (it) SipService.start(ctx) else SipService.stop(ctx)
+            })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Start when the phone boots", Modifier.weight(1f))
+            Switch(checked = boot, onCheckedChange = { boot = it; ConfigStore.put(ctx, "boot", if (it) "1" else "0") })
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = {
+                try { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:${ctx.packageName}"))) } catch (_: Throwable) {}
+            }) { Text("Battery") }
+            OutlinedButton(onClick = {
+                try {
+                    ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName))
+                } catch (_: Throwable) {}
+            }) { Text("Notifications") }
+        }
+    }
+}
+
+@Composable
+fun BlocklistCard() {
+    val ctx = LocalContext.current
+    val items = remember { androidx.compose.runtime.mutableStateListOf<String>().apply { addAll(Blocklist.list(ctx)) } }
+    var input by remember { mutableStateOf("") }
+    SectionCard("Blocked numbers") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = input, onValueChange = { input = it }, label = { Text("Number to block") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = {
+                val n = normalizeNumber(input, ConfigStore.get(ctx, "dialPrefix", "+91"))
+                if (n.isNotEmpty()) { Blocklist.add(ctx, n); items.clear(); items.addAll(Blocklist.list(ctx)); input = "" }
+            }) { Text("Block") }
+        }
+        items.forEach { n ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(n, Modifier.weight(1f))
+                TextButton(onClick = { Blocklist.remove(ctx, n); items.remove(n) }) { Text("Unblock") }
+            }
+        }
+        if (items.isEmpty()) Text("No blocked numbers", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

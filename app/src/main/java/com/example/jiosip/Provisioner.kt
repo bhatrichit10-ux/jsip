@@ -2,15 +2,22 @@ package com.example.jiosip
 
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
+import android.content.Context
 import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import javax.net.ssl.*
 
 enum class Mode(val nwk: String) { TEMPORARY("eth"), PERMANENT("wifi") }
+
+class CertChanged(host: String) : Exception(
+    "The router's security certificate at $host has changed. If you reset or replaced the router, use 'Forget router certificate' in Settings and connect again. " +
+        "Otherwise another device on your network may be impersonating it."
+)
 
 class OtpSession(val sentTo: String?, val cookie: String)
 class Refused(val status: Int) : Exception("router refused (HTTP $status)")
@@ -25,6 +32,23 @@ object Provisioner {
     const val ROUTER_NAME = "jiofiber.local.html"
     val FALLBACK_IPS = listOf("192.168.29.1", "192.168.31.1")
     const val SIP_PORT = 5068
+    private var ctxRef: Context? = null
+
+    fun init(c: Context) { ctxRef = c.applicationContext }
+
+    fun forgetPins(c: Context) { ConfigStore.removeWithPrefix(c, "pin:") }
+
+    /** Trust on first use: remember the router's certificate fingerprint and refuse a different one later. */
+    private fun checkPin(host: String, sock: SSLSocket) {
+        val c = ctxRef ?: return
+        val der = sock.session.peerCertificates[0].encoded
+        val fp = MessageDigest.getInstance("SHA-256").digest(der).joinToString("") { "%02x".format(it) }
+        val known = ConfigStore.get(c, "pin:$host")
+        if (known.isEmpty()) {
+            ConfigStore.put(c, "pin:$host", fp)
+            AppLog.w("Remembered the router certificate for $host (${fp.take(12)}…)")
+        } else if (known != fp) throw CertChanged(host)
+    }
 
     private class Resp(val code: Int, val statusLine: String, val cookie: String?, val amn: String?, val body: String)
 
@@ -90,6 +114,7 @@ object Provisioner {
             sock.connect(InetSocketAddress(host, 8443), 4000)
             sock.soTimeout = 15000
             sock.startHandshake()
+            checkPin(host, sock)
             val req = StringBuilder("GET $path HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n")
             if (!cookieHdr.isNullOrEmpty()) req.append("Cookie: $cookieHdr\r\n")
             req.append("\r\n")
@@ -146,7 +171,7 @@ object Provisioner {
         val q = query(name, Mode.PERMANENT, true).joinToString("") { "${it.first}=${it.second}&" }
         val r = get(host, "/?$q", null)
         logResp("register $host", r)
-        if (r.code != 200) throw IllegalStateException("router didn't register this device (${r.statusLine})")
+        if (r.code != 200) throw IllegalStateException("The router refused to start an OTP registration (${r.statusLine}). Permanent mode is not supported on every router - use Temporary mode.")
         return OtpSession(r.amn, r.cookie ?: "")
     }
 

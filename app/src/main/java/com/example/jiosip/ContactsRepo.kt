@@ -12,6 +12,7 @@ data class PhoneContact(val name: String, val numbers: List<String>)
 
 object ContactsRepo {
     var contacts by mutableStateOf<List<PhoneContact>>(emptyList())
+    var loading by mutableStateOf(false)
     @Volatile private var byTail: Map<String, String> = emptyMap()
 
     fun tail(n: String): String = n.filter { it.isDigit() }.takeLast(10)
@@ -23,6 +24,7 @@ object ContactsRepo {
 
     fun load(ctx: Context) {
         val app = ctx.applicationContext
+        loading = true
         Thread {
             try {
                 val map = LinkedHashMap<String, MutableList<String>>()
@@ -43,8 +45,8 @@ object ContactsRepo {
                 val idx = HashMap<String, String>()
                 list.forEach { pc -> pc.numbers.forEach { idx[tail(it)] = pc.name } }
                 byTail = idx
-                Handler(Looper.getMainLooper()).post { contacts = list }
-            } catch (t: Throwable) { AppLog.w("Contacts load failed: ${t.message}") }
+                Handler(Looper.getMainLooper()).post { contacts = list; loading = false }
+            } catch (t: Throwable) { AppLog.w("Contacts load failed: ${t.message}"); loading = false }
         }.start()
     }
 }

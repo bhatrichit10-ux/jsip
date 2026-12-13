@@ -1,7 +1,11 @@
-name: Build APK
+name: Build
 on:
-  workflow_dispatch:
   push:
+    branches: ['**']
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -31,10 +35,11 @@ jobs:
         with:
           gradle-version: '8.5'
       - name: Decode signing key
-        run: echo "$KEYSTORE_B64" | base64 -d > app/jiosip.keystore
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
-      - name: Build APK
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then echo "$KEYSTORE_B64" | base64 -d > app/jiosip.keystore; fi
+      - name: Build debug APK
         run: gradle assembleDebug --no-daemon
         env:
           KEY_PASS: ${{ secrets.KEY_PASS }}
@@ -42,3 +47,16 @@ jobs:
         with:
           name: JioSip-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Build release APK
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          gradle assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk "JioSip-${GITHUB_REF_NAME}.apk"
+        env:
+          KEY_PASS: ${{ secrets.KEY_PASS }}
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: JioSip-*.apk
+          generate_release_notes: true

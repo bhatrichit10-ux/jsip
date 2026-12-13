@@ -4,7 +4,7 @@ plugins {
 }
 
 val keyPass: String? = System.getenv("KEY_PASS")
-val hasKey = keyPass != null && file("jiosip.keystore").exists()
+val hasKey = !keyPass.isNullOrEmpty() && file("jiosip.keystore").length() > 0
 
 android {
     namespace = "com.example.jiosip"
@@ -13,8 +13,8 @@ android {
         applicationId = "com.example.jiosip"
         minSdk = 24
         targetSdk = 34
-        versionCode = 5
-        versionName = "0.3.2"
+        versionCode = 11
+        versionName = "1.0.0-rc1"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
     signingConfigs {
@@ -31,6 +31,14 @@ android {
         getByName("debug") {
             if (hasKey) signingConfig = signingConfigs.getByName("fixed")
         }
+        getByName("release") {
+            isMinifyEnabled = false
+            signingConfig = if (hasKey) signingConfigs.getByName("fixed") else signingConfigs.getByName("debug")
+        }
+    }
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
     }
     buildFeatures { compose = true }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.10" }

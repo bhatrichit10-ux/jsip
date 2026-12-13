@@ -30,6 +30,7 @@ object CallUi {
     var startMs by mutableStateOf(0L)
     var muted by mutableStateOf(false)
     var speaker by mutableStateOf(false)
+    var held by mutableStateOf(false)
     var notice by mutableStateOf("")
 }
 
@@ -41,7 +42,9 @@ object RegUi {
 fun numberFromUri(uri: String): String = Regex("sip:([^@>;]+)").find(uri)?.groupValues?.get(1) ?: uri
 
 class PjLogWriter : LogWriter() {
-    override fun write(entry: LogEntry) { AppLog.w("pj: " + entry.msg.trimEnd()) }
+    override fun write(entry: LogEntry) {
+        AppLog.w("pj: " + entry.msg.trimEnd().replace(Regex("response=\"[0-9a-fA-F]+\""), "response=\"…\""))
+    }
 }
 
 class MyCall(acc: Account, id: Int = -1) : Call(acc, id) {
@@ -49,6 +52,7 @@ class MyCall(acc: Account, id: Int = -1) : Call(acc, id) {
     @Volatile var confirmedAt = 0L
     @Volatile var audio: AudioMedia? = null
     @Volatile var number = ""
+    @Volatile var silent = false
 
     override fun onCallState(prm: OnCallStateParam) {
         val ci = getInfo()
@@ -61,6 +65,7 @@ class MyCall(acc: Account, id: Int = -1) : Call(acc, id) {
                 CallUi.startMs = confirmedAt
                 CallUi.phase = Phase.ACTIVE
                 SipManager.stopRing()
+                SipManager.refreshNotif()
             }
             pjsip_inv_state.PJSIP_INV_STATE_DISCONNECTED -> {
                 SipManager.onCallEnded(this, ci.lastStatusCode, ci.lastReason)
@@ -91,6 +96,7 @@ class MyAccount : Account() {
         SipManager.log("Registration: $code ${prm.reason}")
         RegUi.ok = code / 100 == 2
         RegUi.text = if (RegUi.ok) "Registered" else "Registration failed: $code ${prm.reason}"
+        SipManager.refreshNotif()
         SipManager.regCb?.invoke(code)
     }
 
@@ -113,6 +119,13 @@ class MyAccount : Account() {
         val c = MyCall(this, prm.callId)
         c.outgoing = false
         c.number = numberFromUri(c.getInfo().remoteUri)
+        if (SipManager.isBlocked(c.number)) {
+            SipManager.log("Blocked call from ${c.number}")
+            c.silent = true
+            val p = CallOpParam(); p.statusCode = pjsip_status_code.PJSIP_SC_DECLINE
+            c.hangup(p)
+            return
+        }
         if (SipManager.current != null) {
             val p = CallOpParam(); p.statusCode = pjsip_status_code.PJSIP_SC_BUSY_HERE
             c.hangup(p)
@@ -124,7 +137,8 @@ class MyAccount : Account() {
         CallUi.status = "Incoming call"
         CallUi.muted = false
         CallUi.speaker = false
-        SipManager.startRing()
+        CallUi.held = false
+        SipManager.incomingStarted(c.number)
         val p = CallOpParam(); p.statusCode = pjsip_status_code.PJSIP_SC_RINGING
         c.answer(p)
     }
@@ -134,6 +148,7 @@ object SipManager {
     lateinit var ep: Endpoint
     @Volatile private var acc: MyAccount? = null
     private var ready = false
+    @Volatile private var started = false
     private var appCtx: Context? = null
     @Volatile var current: MyCall? = null
     @Volatile var regCb: ((Int) -> Unit)? = null
@@ -160,6 +175,7 @@ object SipManager {
 
     fun start(cfg: Cfg) = run("start") {
         if (cfg.username.isBlank() || cfg.domain.isBlank()) { RegUi.text = "Not configured"; return@run }
+        started = true
         RegUi.ok = false
         RegUi.text = "Registering…"
         if (!ready) {
@@ -168,7 +184,7 @@ object SipManager {
             ep = Endpoint()
             ep.libCreate()
             val ec = EpConfig()
-            ec.uaConfig.userAgent = "JioSip/0.3.2"
+            ec.uaConfig.userAgent = "JioSip/1.0.0-rc1"
             ec.logConfig.level = 5
             ec.logConfig.consoleLevel = 5
             val trace = appCtx?.let { ConfigStore.get(it, "sipTrace", "0") == "1" } ?: false
@@ -320,6 +336,33 @@ object SipManager {
         }
     }
 
+    fun ensureStarted(ctx: Context) {
+        if (!started && ConfigStore.isConfigured(ctx)) start(ConfigStore.load(ctx))
+    }
+
+    fun isBlocked(number: String): Boolean = appCtx?.let { Blocklist.isBlocked(it, number) } ?: false
+
+    fun incomingStarted(number: String) {
+        startRing()
+        appCtx?.let { Notifier.showIncoming(it, ContactsRepo.nameFor(number) ?: number) }
+        refreshNotif()
+    }
+
+    fun refreshNotif() { SipService.instance?.goForeground() }
+
+    fun toggleHold() = run("hold") {
+        val c = current ?: return@run
+        if (!CallUi.held) {
+            c.setHold(CallOpParam(true))
+            CallUi.held = true
+        } else {
+            val p = CallOpParam(true)
+            p.opt.flag = pjsua_call_flag.PJSUA_CALL_UNHOLD.toLong()
+            c.reinvite(p)
+            CallUi.held = false
+        }
+    }
+
     fun answer() = run("answer") {
         stopRing()
         setAudioMode(true)
@@ -352,21 +395,24 @@ object SipManager {
     }
 
     fun onCallEnded(call: MyCall, code: Int, reason: String) {
+        if (call.silent) return
         val now = System.currentTimeMillis()
         val dur = if (call.confirmedAt > 0) ((now - call.confirmedAt) / 1000).toInt() else 0
         val missed = !call.outgoing && call.confirmedAt == 0L
         if (call.number.isNotEmpty()) CallLogStore.add(CallEntry(call.number, call.outgoing, missed, now, dur))
+        if (missed) appCtx?.let { Notifier.showMissed(it, ContactsRepo.nameFor(call.number) ?: call.number) }
         if (call.outgoing && call.confirmedAt == 0L && code != 487 && code != 200) CallUi.notice = "Call failed: $code $reason"
         if (current === call) { current = null; resetCall() }
+        refreshNotif()
     }
 
     private fun resetCall() {
         stopRing()
         setAudioMode(false)
         CallUi.phase = Phase.IDLE
-        CallUi.status = ""
-        CallUi.number = ""
+        CallUi.status = "Call ended"
         CallUi.muted = false
+        CallUi.held = false
         CallUi.speaker = false
     }
 
@@ -375,7 +421,7 @@ object SipManager {
         val ctx = appCtx ?: return
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         am.mode = if (on) AudioManager.MODE_IN_COMMUNICATION else AudioManager.MODE_NORMAL
-        if (!on) am.isSpeakerphoneOn = false
+        if (on) AudioRoute.autoSelect(ctx) else AudioRoute.reset(ctx)
     }
 
     fun startRing() {
@@ -390,5 +436,11 @@ object SipManager {
         }
     }
 
-    fun stopRing() { main.post { try { ringtone?.stop() } catch (_: Throwable) {}; ringtone = null } }
+    fun stopRing() {
+        main.post {
+            try { ringtone?.stop() } catch (_: Throwable) {}
+            ringtone = null
+            appCtx?.let { Notifier.cancelIncoming(it) }
+        }
+    }
 }
