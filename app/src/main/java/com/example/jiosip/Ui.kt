@@ -21,8 +21,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.spring
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.LoadingIndicator
-import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -33,6 +31,15 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -226,7 +233,7 @@ fun MainScaffold(tab: Int, onTab: (Int) -> Unit, number: String, onNumber: (Stri
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
                 )
                 AnimatedVisibility(visible = RegUi.text.startsWith("Registering")) {
-                    LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+                    ExpressiveWaveProgress(Modifier.fillMaxWidth())
                 }
             }
         },
@@ -517,7 +524,7 @@ fun ContactsScreen(onCall: (String) -> Unit, onMessage: (String) -> Unit) {
         }
         when {
             ContactsRepo.loading && ContactsRepo.contacts.isEmpty() ->
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingIndicator() }
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { ExpressiveShapeLoader() }
             filtered.isEmpty() -> EmptyState(Icons.Rounded.Search, "No contacts found", "Try a different name or number.")
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
                 grouped.forEach { (letter, cs) ->
@@ -668,5 +675,50 @@ fun InCallScreen() {
             }
             Spacer(Modifier.height(16.dp))
         }
+    }
+}
+
+
+@Composable
+private fun ExpressiveShapeLoader() {
+    val transition = rememberInfiniteTransition(label = "shapeLoader")
+    val phase by transition.animateFloat(0f, 1f, infiniteRepeatable(tween(1800, easing = LinearEasing)), label = "phase")
+    val color = MaterialTheme.colorScheme.primary
+    Canvas(Modifier.size(48.dp).semantics { progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate }) {
+        val path = Path()
+        val radius = size.minDimension * 0.39f
+        for (i in 0..96) {
+            val angle = i * 2.0 * Math.PI / 96.0
+            val rotation = phase * 2.0 * Math.PI
+            val morph = (1.0 + kotlin.math.cos(rotation)) / 2.0
+            val r = radius * (1.0 + 0.18 * morph * kotlin.math.cos(5 * angle) + 0.13 * (1 - morph) * kotlin.math.cos(3 * angle))
+            val x = center.x + (r * kotlin.math.cos(angle + rotation)).toFloat()
+            val y = center.y + (r * kotlin.math.sin(angle + rotation)).toFloat()
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        path.close()
+        drawPath(path, color)
+    }
+}
+
+@Composable
+private fun ExpressiveWaveProgress(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "waveProgress")
+    val phase by transition.animateFloat(0f, 1f, infiniteRepeatable(tween(1200, easing = LinearEasing)), label = "wavePhase")
+    val color = MaterialTheme.colorScheme.primary
+    val track = MaterialTheme.colorScheme.surfaceVariant
+    Canvas(modifier.height(12.dp).semantics { progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate }) {
+        val stroke = 3.dp.toPx()
+        val inset = stroke / 2
+        val usable = (size.width - stroke).coerceAtLeast(0f)
+        drawLine(track, Offset(inset, center.y), Offset(inset + usable, center.y), strokeWidth = stroke, cap = StrokeCap.Round)
+        val path = Path()
+        val wavelength = 24.dp.toPx()
+        for (i in 0..100) {
+            val x = inset + usable * i / 100f
+            val y = center.y + 3.dp.toPx() * kotlin.math.sin(2.0 * Math.PI * (x / wavelength - phase)).toFloat()
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        drawPath(path, color, style = Stroke(width = stroke, cap = StrokeCap.Round))
     }
 }
