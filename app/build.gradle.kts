@@ -1,6 +1,6 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
+
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
@@ -9,9 +9,9 @@ val hasKey = !keyPass.isNullOrEmpty() && file("jiosip.keystore").length() > 0
 
 android {
     namespace = "com.example.jiosip"
-    compileSdk = 36
+    compileSdk = 37
     defaultConfig {
-        applicationId = "com.example.jiosip"
+        applicationId = "com.richit.jsip"
         minSdk = 24
         targetSdk = 34
         versionCode = 11
@@ -46,7 +46,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
 }
 
 dependencies {
