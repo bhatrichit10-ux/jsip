@@ -2,17 +2,17 @@
 
 ## Project Structure & Module Organization
 
-This repository is an Android SIP client built with Kotlin, Jetpack Compose, and PJSIP. The Android app lives in `app/`: Kotlin sources are under `app/src/main/java/com/example/jiosip/`, the manifest is in `app/src/main/AndroidManifest.xml`, and native PJSIP outputs are generated under `app/src/main/jniLibs/`. `scripts/build_pjsip.sh` builds the native dependencies. `.github/workflows/build.yml` defines the CI APK build. The `JioSip/` subdirectory contains a nested project snapshot; use the top-level project files for normal development.
+This repository is an Android SIP client built with Kotlin, Jetpack Compose, and PJSIP. The Android app lives in `app/`: Kotlin sources are under `app/src/main/java/com/example/jiosip/`, the manifest is in `app/src/main/AndroidManifest.xml`, and native PJSIP outputs are generated under `app/src/main/jniLibs/`. `scripts/build_pjsip.sh` builds the native dependencies. `.github/workflows/build.yml` defines the CI APK build.
 
 ## Build, Test, and Development Commands
 
-Use JDK 17, Android SDK platform 34, and Android NDK 25.2.9519653, as configured in CI.
+Use JDK 17, Android SDK platform 36, and Android NDK 25.2.9519653, as configured in CI.
 
 - `bash scripts/build_pjsip.sh` builds OpenSSL/PJSIP for the configured Android ABI and generates JNI sources/libraries. Run this before the Gradle build when those outputs are missing or the script changes.
-- `gradle assembleDebug --no-daemon` builds the debug APK at `app/build/outputs/apk/debug/app-debug.apk`.
-- `gradle clean` removes generated Gradle outputs before a clean build.
+- `./gradlew assembleDebug --no-daemon` builds the debug APK at `app/build/outputs/apk/debug/app-debug.apk`.
+- `./gradlew clean` removes generated Gradle outputs before a clean build.
 
-There is no Gradle wrapper or separate automated test suite in the repository. CI builds the debug APK on pushes and manual workflow runs.
+The Gradle wrapper pins 8.11.1. Run `./gradlew testDebugUnitTest` for JVM tests. CI builds the debug APK on pushes and manual workflow runs.
 
 ## Coding Style & Naming Conventions
 
@@ -20,7 +20,7 @@ Follow the existing Kotlin style: four-space indentation, `UpperCamelCase` for c
 
 ## Testing Guidelines
 
-No unit or instrumentation tests are currently present. For changes, build with `gradle assembleDebug --no-daemon`; manually exercise affected app flows on a compatible Android device, especially router provisioning and SIP registration for networking changes. Add tests alongside the relevant code when introducing behavior that can be tested independently.
+JVM tests cover number and SIP username normalization. No instrumentation suite is present. For changes, build with `./gradlew assembleDebug --no-daemon`; manually exercise affected app flows on a compatible Android device, especially router provisioning and SIP registration for networking changes. Add tests alongside the relevant code when introducing behavior that can be tested independently.
 
 ## Commit & Pull Request Guidelines
 

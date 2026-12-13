@@ -14,8 +14,8 @@ android {
         applicationId = "com.richit.jsip"
         minSdk = 24
         targetSdk = 34
-        versionCode = 11
-        versionName = "1.0.0-rc1"
+        versionCode = providers.environmentVariable("JSIP_VERSION_CODE").orNull?.toInt() ?: 11
+        versionName = providers.environmentVariable("JSIP_VERSION_NAME").orNull ?: "1.0.0-rc1"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
     signingConfigs {
@@ -50,6 +50,7 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation(platform("androidx.compose:compose-bom:2025.09.01"))
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("androidx.activity:activity-compose:1.8.2")

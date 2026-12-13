@@ -1,0 +1,20 @@
+name: Stale issues
+on:
+  schedule:
+    - cron: '15 4 * * 1'
+  workflow_dispatch:
+permissions:
+  issues: write
+  pull-requests: read
+jobs:
+  stale:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/stale@v9
+        with:
+          days-before-issue-stale: 90
+          days-before-issue-close: -1
+          days-before-pr-stale: -1
+          days-before-pr-close: -1
+          exempt-issue-labels: 'bug,security,pinned,help wanted'
+          stale-issue-message: 'This issue has been inactive for 90 days. Is it still relevant? It will remain open for review.'

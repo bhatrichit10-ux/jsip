@@ -239,7 +239,7 @@ fun AboutCard() {
     val uri = LocalUriHandler.current
     val ver = remember { try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "" } catch (_: Throwable) { "" } }
     SectionCard("About") {
-        Text("JioSip $ver", style = MaterialTheme.typography.titleSmall)
+        Text("JSIP $ver", style = MaterialTheme.typography.titleSmall)
         Text(
             "Free software under the GNU GPL v3. An unofficial, independent project: not made, endorsed or supported by Reliance Jio. " +
                 "JioFiber and AirFiber are trademarks of their owners, used only to say which routers it works with.",
