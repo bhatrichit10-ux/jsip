@@ -38,6 +38,6 @@ jobs:
           key: pjsip-${{ hashFiles('scripts/build_pjsip.sh') }}
       - if: steps.native.outputs.cache-hit != 'true'
         run: bash scripts/build_pjsip.sh
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       - run: ./gradlew :app:compileDebugKotlin --no-daemon --no-build-cache --rerun-tasks
       - uses: github/codeql-action/analyze@v4
