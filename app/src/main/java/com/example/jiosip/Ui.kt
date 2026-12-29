@@ -115,6 +115,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -633,9 +634,10 @@ fun InCallScreen() {
                         CallControl(Icons.Rounded.Dialpad, "Keypad", showPad, phase == Phase.ACTIVE) { showPad = it }
                         var menu by remember { mutableStateOf(false) }
                         val routes = remember(menu) { if (menu) AudioRoute.available(ctx) else emptyList() }
-                        val routeIcon = when (AudioRoute.currentKind) { 1 -> Icons.Rounded.VolumeUp; 2 -> Icons.Rounded.Bluetooth; 3 -> Icons.Rounded.Headset; else -> Icons.Rounded.PhoneInTalk }
+                        val routeKind by AudioRoute.currentKind.collectAsState()
+                        val routeIcon = when (routeKind) { 1 -> Icons.Rounded.VolumeUp; 2 -> Icons.Rounded.Bluetooth; 3 -> Icons.Rounded.Headset; else -> Icons.Rounded.PhoneInTalk }
                         Box {
-                            CallControl(routeIcon, "Audio", AudioRoute.currentKind != 0) { menu = true }
+                            CallControl(routeIcon, "Audio", routeKind != 0) { menu = true }
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                                 routes.forEach { r ->
                                     DropdownMenuItem(
