@@ -4,16 +4,15 @@ import android.content.Context
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** kind: 0 = phone earpiece, 1 = speaker, 2 = bluetooth, 3 = wired headset */
 class Route(val label: String, val kind: Int, val device: AudioDeviceInfo? = null)
 
 object AudioRoute {
-    var current by mutableStateOf("Phone")
-    var currentKind by mutableStateOf(0)
+    private val _currentKind = MutableStateFlow(0)
+    val currentKind = _currentKind.asStateFlow()
 
     private fun am(ctx: Context) = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
@@ -51,8 +50,7 @@ object AudioRoute {
                     else -> { a.stopBluetoothSco(); a.isBluetoothScoOn = false; a.isSpeakerphoneOn = false }
                 }
             }
-            current = r.label
-            currentKind = r.kind
+            _currentKind.value = r.kind
         } catch (t: Throwable) { AppLog.w("Audio route failed: ${t.message}") }
     }
 
@@ -61,7 +59,7 @@ object AudioRoute {
         try {
             val list = available(ctx)
             val pick = list.firstOrNull { it.kind == 2 } ?: list.firstOrNull { it.kind == 3 } ?: list.firstOrNull { it.kind == 0 }
-            if (pick != null) set(ctx, pick) else { current = "Phone"; currentKind = 0 }
+            if (pick != null) set(ctx, pick) else _currentKind.value = 0
         } catch (t: Throwable) { AppLog.w("Audio auto-select failed: ${t.message}") }
     }
 
@@ -72,7 +70,6 @@ object AudioRoute {
             if (Build.VERSION.SDK_INT >= 31) a.clearCommunicationDevice()
             else { a.stopBluetoothSco(); a.isBluetoothScoOn = false; a.isSpeakerphoneOn = false }
         } catch (_: Throwable) {}
-        current = "Phone"
-        currentKind = 0
+        _currentKind.value = 0
     }
 }
